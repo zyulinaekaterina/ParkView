@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ParkView — разметка мест</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Разметка парковочных мест для ParkView ML. Работает офлайн: просто открыть файл в браузере.
+  Результат — JSON в формате parkview_ml.zones (см. ml/README.md):
+    {"camera_id": "...", "frame_size": [w, h], "spots": [{"spot_id": "A-1", "polygon": [[x, y], ...]}]}
+  Координаты — в пикселях исходного кадра.
+  Параметр ?img=путь позволяет сразу открыть картинку (например, ?img=../data/demo_frames/x.jpg).
+-->
+<style>
+  :root { --bg:#111418; --panel:#1a1f25; --line:#2b323b; --text:#e6e9ee; --muted:#8b95a3;
+          --accent:#4fb3ff; --ok:#46c46a; --warn:#ffb020; --bad:#ff5a5f; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font:14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:grid; grid-template-columns: 1fr 300px; grid-template-rows: auto 1fr; height:100vh; }
+  header { grid-column: 1 / 3; display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+           padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0 12px 0 0; font-weight:600; }
+  button, .file-btn { background:#25303b; color:var(--text); border:1px solid var(--line); border-radius:6px;
+           padding:6px 10px; cursor:pointer; font:inherit; }
+  button:hover, .file-btn:hover { border-color:var(--accent); }
+  button.primary { background:#1e5f8f; border-color:#2a7fbf; }
+  .file-btn input { display:none; }
+  label.inline { display:flex; gap:6px; align-items:center; color:var(--muted); }
+  input[type=text] { background:#0d1014; color:var(--text); border:1px solid var(--line); border-radius:6px;
+           padding:5px 8px; font:inherit; }
+  #camera { width:160px; } #row { width:46px; text-align:center; text-transform:uppercase; }
+  main { position:relative; overflow:hidden; background:#0a0c0f; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #drop { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column;
+          gap:8px; color:var(--muted); pointer-events:none; text-align:center; padding:20px; }
+  #drop b { color:var(--text); font-size:17px; }
+  main.dragover { outline:3px dashed var(--accent); outline-offset:-10px; }
+  aside { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  aside section { padding:10px 12px; border-bottom:1px solid var(--line); }
+  aside h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 6px; }
+  #stats { font-size:13px; }
+  #list { flex:1; overflow:auto; padding:6px 8px; margin:0; list-style:none; }
+  #list li { display:flex; gap:6px; align-items:center; padding:3px 4px; border-radius:6px; }
+  #list li.hover { background:#24303c; }
+  #list li input { flex:1; min-width:0; }
+  #list li button { padding:3px 8px; }
+  #list li.dup input { border-color:var(--bad); }
+  .help { color:var(--muted); font-size:12.5px; }
+  .help kbd { background:#0d1014; border:1px solid var(--line); border-radius:4px; padding:0 4px; color:var(--text); font-size:11.5px; }
+  .help div { margin:2px 0; }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#25303b; border:1px solid var(--line);
+           padding:8px 14px; border-radius:8px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  textarea { width:100%; height:110px; background:#0d1014; color:var(--text); border:1px solid var(--line); border-radius:6px;
+             font:12px/1.35 ui-monospace, Consolas, monospace; resize:vertical; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ParkView · разметка мест</h1>
+  <label class="file-btn">Открыть кадр<input id="imgInput" type="file" accept="image/*"></label>
+  <label class="file-btn">Открыть JSON<input id="jsonInput" type="file" accept=".json,application/json"></label>
+  <label class="inline">camera_id <input id="camera" type="text" placeholder="cam-1"></label>
+  <label class="inline">ряд <input id="row" type="text" value="A" maxlength="3"></label>
+  <button id="undo" title="Ctrl+Z">Отменить</button>
+  <button id="fit" title="F">Вписать</button>
+  <span style="flex:1"></span>
+  <button id="copy">Скопировать JSON</button>
+  <button id="save" class="primary" title="Ctrl+S">Скачать JSON</button>
+</header>
+
+<main id="stage">
+  <canvas id="cv"></canvas>
+  <div id="drop"><b>Перетащите сюда кадр с камеры</b>или нажмите «Открыть кадр». Можно сразу бросить и JSON с разметкой.</div>
+</main>
+
+<aside>
+  <section>
+    <h2>Итого</h2>
+    <div id="stats">Кадр не загружен</div>
+  </section>
+  <section class="help">
+    <h2>Управление</h2>
+    <div><b>ЛКМ</b> — точка; после 4-й место создаётся само</div>
+    <div><kbd>Enter</kbd> — замкнуть место из 3+ точек</div>
+    <div><kbd>Esc</kbd> — сбросить недорисованное</div>
+    <div><b>Тянуть вершину</b> — подвинуть угол места</div>
+    <div><b>ПКМ</b> по месту — удалить</div>
+    <div><b>Колесо</b> — зум, <b>Пробел+тянуть</b> или <b>средняя кнопка</b> — двигать кадр</div>
+    <div><kbd>N</kbd>/<kbd>P</kbd> — следующий/предыдущий ряд, <kbd>Ctrl+Z</kbd> — отменить</div>
+    <div>id мест можно поменять в списке ниже. Разметка автоматически сохраняется в браузере.</div>
+  </section>
+  <section style="padding-bottom:6px"><h2>Места</h2></section>
+  <ul id="list"></ul>
+  <section>
+    <h2>JSON</h2>
+    <textarea id="out" readonly></textarea>
+  </section>
+</aside>
+<div id="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+  const POINTS_PER_SPOT = 4;
+  const HANDLE_PX = 7;          // радиус захвата вершины на экране
+  const STORAGE_PREFIX = "parkview-zones:";
+
+  const $ = (id) => document.getElementById(id);
+  const cv = $("cv"), ctx = cv.getContext("2d"), stage = $("stage");
+
+  const state = {
+    img: null, imgName: "", w: 0, h: 0,
+    spots: [],            // {id, pts:[[x,y],...]} в пикселях кадра
+    current: [],          // недорисованное место
+    history: [],          // снимки для отмены
+    view: { scale: 1, ox: 0, oy: 0 },
+    mouse: null,          // позиция курсора в координатах кадра
+    drag: null,           // {spot, idx} — перетаскиваемая вершина
+    pan: null, space: false, hoverSpot: -1,
+  };
+
+  // ---------- координаты ----------
+  const toImg = (sx, sy) => [(sx - state.view.ox) / state.view.scale, (sy - state.view.oy) / state.view.scale];
+  const toScr = (x, y) => [x * state.view.scale + state.view.ox, y * state.view.scale + state.view.oy];
+  const evPos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  function fit() {
+    if (!state.img) return;
+    const r = stage.getBoundingClientRect();
+    const s = Math.min(r.width / state.w, r.height / state.h) * 0.98;
+    state.view = { scale: s, ox: (r.width - state.w * s) / 2, oy: (r.height - state.h * s) / 2 };
+    draw();
+  }
+
+  function resize() {
+    const r = stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
+
+  // ---------- геометрия ----------
+  function pointInPoly([x, y], pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  const centroid = (pts) => pts.reduce((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
+  function spotAt(p) {
+    for (let i = state.spots.length - 1; i >= 0; i--) if (pointInPoly(p, state.spots[i].pts)) return i;
+    return -1;
+  }
+  function vertexAt(sx, sy) {
+    for (let i = state.spots.length - 1; i >= 0; i--) {
+      const pts = state.spots[i].pts;
+      for (let k = 0; k < pts.length; k++) {
+        const [px, py] = toScr(...pts[k]);
+        if (Math.hypot(px - sx, py - sy) <= HANDLE_PX + 2) return { spot: i, idx: k };
+      }
+    }
+    return null;
+  }
+
+  // ---------- id мест ----------
+  const rowPrefix = () => ($("row").value.trim().toUpperCase() || "A");
+  function nextId() {
+    const prefix = rowPrefix(), re = new RegExp("^" + prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-(\\d+)$");
+    let max = 0;
+    for (const s of state.spots) { const m = s.id.match(re); if (m) max = Math.max(max, +m[1]); }
+    return `${prefix}-${max + 1}`;
+  }
+  function shiftRow(d) {
+    const v = rowPrefix();
+    if (v.length === 1 && /[A-Z]/.test(v)) {
+      const c = Math.min(90, Math.max(65, v.charCodeAt(0) + d));
+      $("row").value = String.fromCharCode(c);
+    }
+    draw();
+  }
+
+  // ---------- история ----------
+  const snapshot = () => JSON.stringify(state.spots);
+  function pushHistory() { state.history.push(snapshot()); if (state.history.length > 200) state.history.shift(); }
+  function undo() {
+    if (state.current.length) { state.current.pop(); draw(); return; }
+    const prev = state.history.pop();
+    if (prev !== undefined) { state.spots = JSON.parse(prev); changed(); }
+  }
+
+  // ---------- действия ----------
+  function addPoint(p) {
+    state.current.push([Math.max(0, Math.min(state.w, p[0])), Math.max(0, Math.min(state.h, p[1]))]);
+    if (state.current.length >= POINTS_PER_SPOT) closeSpot(); else draw();
+  }
+  function closeSpot() {
+    if (state.current.length < 3) { toast("Нужно минимум 3 точки"); return; }
+    pushHistory();
+    state.spots.push({ id: nextId(), pts: state.current });
+    state.current = [];
+    changed();
+  }
+  function deleteSpot(i) {
+    if (i < 0) return;
+    pushHistory();
+    const [s] = state.spots.splice(i, 1);
+    toast(`Удалено место ${s.id}`);
+    changed();
+  }
+
+  // ---------- JSON ----------
+  function toJSON() {
+    return {
+      camera_id: $("camera").value.trim() || "cam-1",
+      frame_size: [state.w, state.h],
+      spots: state.spots.map((s) => ({
+        spot_id: s.id,
+        polygon: s.pts.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]),
+      })),
+    };
+  }
+  // Компактный вывод: одно место — одна строка.
+  function jsonText() {
+    const d = toJSON();
+    const spots = d.spots.map((s) => "    " + JSON.stringify(s)).join(",\n");
+    return `{\n  "camera_id": ${JSON.stringify(d.camera_id)},\n  "frame_size": ${JSON.stringify(d.frame_size)},\n  "spots": [\n${spots}\n  ]\n}\n`;
+  }
+  function loadJSON(data) {
+    if (!data || !Array.isArray(data.spots)) { toast("Это не похоже на разметку ParkView"); return; }
+    const [fw, fh] = data.frame_size || [state.w, state.h];
+    const sx = state.w && fw ? state.w / fw : 1, sy = state.h && fh ? state.h / fh : 1;
+    pushHistory();
+    state.spots = data.spots.map((s) => ({ id: String(s.spot_id), pts: s.polygon.map(([x, y]) => [x * sx, y * sy]) }));
+    if (data.camera_id) $("camera").value = data.camera_id;
+    changed();
+    toast(`Загружено мест: ${state.spots.length}` + (sx !== 1 || sy !== 1 ? " (пересчитано под размер кадра)" : ""));
+  }
+  function download() {
+    if (!state.img) { toast("Сначала откройте кадр"); return; }
+    const name = ($("camera").value.trim() || "zones") + ".json";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([jsonText()], { type: "application/json" }));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(`Сохранено: ${name}`);
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(jsonText()); toast("JSON скопирован"); }
+    catch { $("out").select(); document.execCommand("copy"); toast("JSON скопирован"); }
+  }
+
+  // ---------- загрузка файлов ----------
+  function openImage(src, name) {
+    const img = new Image();
+    img.onload = () => {
+      state.img = img; state.imgName = name; state.w = img.naturalWidth; state.h = img.naturalHeight;
+      state.spots = []; state.current = []; state.history = [];
+      $("drop").style.display = "none";
+      if (!$("camera").value) $("camera").value = name.replace(/\.[^.]+$/, "");
+      const saved = localStorage.getItem(STORAGE_PREFIX + name);
+      if (saved) { try { loadJSON(JSON.parse(saved)); state.history = []; } catch {} }
+      fit(); changed();
+    };
+    img.onerror = () => toast("Не удалось открыть картинку");
+    img.src = src;
+  }
+  function readFile(file) {
+    if (!file) return;
+    if (file.type.startsWith("image/")) openImage(URL.createObjectURL(file), file.name);
+    else file.text().then((t) => { try { loadJSON(JSON.parse(t)); } catch { toast("Ошибка в JSON"); } });
+  }
+
+  // ---------- отрисовка ----------
+  function draw() {
+    const r = stage.getBoundingClientRect();
+    ctx.clearRect(0, 0, r.width, r.height);
+    if (!state.img) return;
+    const { scale, ox, oy } = state.view;
+    ctx.imageSmoothingEnabled = scale < 2;
+    ctx.drawImage(state.img, ox, oy, state.w * scale, state.h * scale);
+
+    const ids = new Map();
+    state.spots.forEach((s) => ids.set(s.id, (ids.get(s.id) || 0) + 1));
+
+    state.spots.forEach((s, i) => {
+      const hover = i === state.hoverSpot, dup = ids.get(s.id) > 1;
+      const color = dup ? "255,90,95" : hover ? "79,179,255" : "70,196,106";
+      ctx.beginPath();
+      s.pts.forEach((p, k) => { const [x, y] = toScr(...p); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${color},${hover ? 0.35 : 0.22})`; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
+      for (const p of s.pts) {
+        const [x, y] = toScr(...p);
+        ctx.beginPath(); ctx.arc(x, y, hover ? 5 : 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#fff"; ctx.fill(); ctx.strokeStyle = `rgb(${color})`; ctx.stroke();
+      }
+      const [cx, cy] = toScr(...centroid(s.pts));
+      ctx.font = "600 12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const tw = ctx.measureText(s.id).width + 8;
+      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(cx - tw / 2, cy - 9, tw, 18);
+      ctx.fillStyle = "#fff"; ctx.fillText(s.id, cx, cy);
+    });
+
+    if (state.current.length) {
+      const pts = state.current.map((p) => toScr(...p));
+      ctx.beginPath();
+      pts.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (state.mouse) ctx.lineTo(...toScr(...state.mouse));
+      ctx.lineWidth = 2; ctx.strokeStyle = "#ffb020"; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+      for (const [x, y] of pts) { ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fillStyle = "#ffb020"; ctx.fill(); }
+    }
+  }
+
+  function changed() {
+    // боковая панель
+    const ids = new Map();
+    state.spots.forEach((s) => ids.set(s.id, (ids.get(s.id) || 0) + 1));
+    const list = $("list");
+    list.innerHTML = "";
+    state.spots.forEach((s, i) => {
+      const li = document.createElement("li");
+      if (ids.get(s.id) > 1) li.className = "dup";
+      if (i === state.hoverSpot) li.classList.add("hover");
+      const inp = document.createElement("input");
+      inp.type = "text"; inp.value = s.id;
+      inp.onfocus = () => pushHistory();
+      inp.onchange = () => { s.id = inp.value.trim() || s.id; changed(); };
+      const del = document.createElement("button");
+      del.textContent = "✕"; del.title = "Удалить"; del.onclick = () => deleteSpot(i);
+      li.onmouseenter = () => { state.hoverSpot = i; draw(); };
+      li.onmouseleave = () => { state.hoverSpot = -1; draw(); };
+      li.append(inp, del); list.append(li);
+    });
+    const dups = [...ids.values()].filter((n) => n > 1).length;
+    $("stats").innerHTML = state.img
+      ? `Кадр <b>${state.w}×${state.h}</b> · мест <b>${state.spots.length}</b>` +
+        (dups ? ` · <span style="color:var(--bad)">повторяющихся id: ${dups}</span>` : "") +
+        `<br><span style="color:var(--muted)">Следующее: ${nextId()}</span>`
+      : "Кадр не загружен";
+    $("out").value = state.img ? jsonText() : "";
+    if (state.img) localStorage.setItem(STORAGE_PREFIX + state.imgName, JSON.stringify(toJSON()));
+    draw();
+  }
+
+  // ---------- мышь ----------
+  cv.addEventListener("mousedown", (e) => {
+    if (!state.img) return;
+    const [sx, sy] = evPos(e);
+    if (e.button === 1 || (e.button === 0 && state.space)) {
+      state.pan = { sx, sy, ox: state.view.ox, oy: state.view.oy }; e.preventDefault(); return;
+    }
+    if (e.button === 0) {
+      const v = state.current.length ? null : vertexAt(sx, sy);
+      if (v) { pushHistory(); state.drag = v; return; }
+      addPoint(toImg(sx, sy));
+    }
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!state.img) return;
+    const [sx, sy] = evPos(e);
+    state.mouse = toImg(sx, sy);
+    if (state.pan) {
+      state.view.ox = state.pan.ox + sx - state.pan.sx; state.view.oy = state.pan.oy + sy - state.pan.sy; draw(); return;
+    }
+    if (state.drag) {
+      const [x, y] = state.mouse;
+      state.spots[state.drag.spot].pts[state.drag.idx] = [Math.max(0, Math.min(state.w, x)), Math.max(0, Math.min(state.h, y))];
+      draw(); return;
+    }
+    const hover = state.current.length ? -1 : spotAt(state.mouse);
+    cv.style.cursor = state.space ? "grab" : vertexAt(sx, sy) ? "move" : "crosshair";
+    if (hover !== state.hoverSpot) { state.hoverSpot = hover; changed(); } else draw();
+  });
+  window.addEventListener("mouseup", () => {
+    if (state.drag) { state.drag = null; changed(); }
+    state.pan = null;
+  });
+  cv.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!state.img) return;
+    if (state.current.length) { state.current = []; draw(); return; }
+    deleteSpot(spotAt(toImg(...evPos(e))));
+  });
+  cv.addEventListener("wheel", (e) => {
+    if (!state.img) return;
+    e.preventDefault();
+    const [sx, sy] = evPos(e), [ix, iy] = toImg(sx, sy);
+    const k = Math.exp(-e.deltaY * 0.0015);
+    state.view.scale = Math.min(20, Math.max(0.05, state.view.scale * k));
+    state.view.ox = sx - ix * state.view.scale; state.view.oy = sy - iy * state.view.scale;
+    draw();
+  }, { passive: false });
+
+  // ---------- клавиатура ----------
+  window.addEventListener("keydown", (e) => {
+    const typing = e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA";
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); download(); return; }
+    if (typing) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
+    switch (e.key) {
+      case "Enter": closeSpot(); break;
+      case "Escape": state.current = []; draw(); break;
+      case " ": state.space = true; cv.style.cursor = "grab"; e.preventDefault(); break;
+      case "z": case "Z": case "я": case "Я": undo(); break;
+      case "n": case "N": case "т": case "Т": shiftRow(1); changed(); break;
+      case "p": case "P": case "з": case "З": shiftRow(-1); changed(); break;
+      case "f": case "F": case "а": case "А": fit(); break;
+    }
+  });
+  window.addEventListener("keyup", (e) => { if (e.key === " ") { state.space = false; cv.style.cursor = "crosshair"; } });
+
+  // ---------- кнопки и drag&drop ----------
+  $("imgInput").onchange = (e) => readFile(e.target.files[0]);
+  $("jsonInput").onchange = (e) => readFile(e.target.files[0]);
+  $("undo").onclick = undo;
+  $("fit").onclick = fit;
+  $("save").onclick = download;
+  $("copy").onclick = copy;
+  $("row").oninput = () => changed();
+  $("camera").oninput = () => changed();
+  stage.addEventListener("dragover", (e) => { e.preventDefault(); stage.classList.add("dragover"); });
+  stage.addEventListener("dragleave", () => stage.classList.remove("dragover"));
+  stage.addEventListener("drop", (e) => {
+    e.preventDefault(); stage.classList.remove("dragover");
+    const files = [...e.dataTransfer.files];
+    files.filter((f) => f.type.startsWith("image/")).slice(0, 1).forEach(readFile);
+    setTimeout(() => files.filter((f) => !f.type.startsWith("image/")).forEach(readFile), 300);
+  });
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 1800);
+  }
+
+  window.addEventListener("resize", resize);
+  resize();
+  const initial = new URLSearchParams(location.search).get("img");
+  if (initial) openImage(initial, initial.split(/[\\/]/).pop());
+
+  // Для отладки из консоли.
+  window.parkview = { state, toJSON, jsonText, loadJSON };
+})();
+</script>
+</body>
+</html>

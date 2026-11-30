@@ -1,0 +1,45 @@
+{
+  "_comment": "Публичные камеры дорожных служб для демо. Источник списка: github.com/william-ricchiuti/Live-Environment-Streams (streams.geojson). Проверены 2026-11-26: поток открывается в OpenCV, но соединение поднимается 10-40 с и иногда с первой попытки не открывается. Атрибуцию сохранять.",
+  "cameras": [
+    {
+      "camera_id": "mn-forest-lake",
+      "name": "Minnesota I-35 SB, Forest Lake Rest Area 1",
+      "url": "https://video.dot.state.mn.us/public/C30042.stream/playlist.m3u8",
+      "resolution": [1920, 1080],
+      "attribution": "MnDOT",
+      "note": "Лучший вариант: большая площадка с разметкой мест, фиксированный ракурс, в основном фуры"
+    },
+    {
+      "camera_id": "ca-park-ride-east",
+      "name": "Caltrans CCTV 399, I-15 & Limonite Park and Ride (East)",
+      "url": "https://wzmedia.dot.ca.gov/D8/LB-8_15_399.stream/playlist.m3u8",
+      "resolution": [352, 288],
+      "attribution": "Caltrans",
+      "note": "Парковка Park and Ride с разметкой, низкое разрешение"
+    },
+    {
+      "camera_id": "ca-park-ride-west",
+      "name": "Caltrans CCTV 398, Limonite & I-15 Park and Ride (West)",
+      "url": "https://wzmedia.dot.ca.gov/D8/LB-8_15_398.stream/playlist.m3u8",
+      "resolution": [352, 288],
+      "attribution": "Caltrans",
+      "note": "Ряд мест с машинами, низкое разрешение"
+    },
+    {
+      "camera_id": "va-mercury-mallory",
+      "name": "VDOT Hampton, Mercury Blvd & Mallory St",
+      "url": "https://media-sfs1.vdotcameras.com:443/rtplive/COFHAMP016/playlist.m3u8",
+      "resolution": [320, 240],
+      "attribution": "VDOT 511 Virginia",
+      "note": "Парковка у магазина с легковыми машинами, очень низкое разрешение"
+    },
+    {
+      "camera_id": "de-i95-rest-stop",
+      "name": "DelDOT I-95 Rest Stop SB (NCAM116)",
+      "url": "https://video.deldot.gov:443/live/NCAM116.stream/playlist.m3u8",
+      "resolution": [1280, 720],
+      "attribution": "DelDOT",
+      "note": "Поворотная (PTZ) камера: иногда смотрит на парковку, иногда на дорогу. Для разметки ненадёжна"
+    }
+  ]
+}
