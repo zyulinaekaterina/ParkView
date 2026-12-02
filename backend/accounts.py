@@ -13,10 +13,18 @@ from pydantic import EmailStr, TypeAdapter, ValidationError
 from .schema import LoginRequest, RegisterRequest, User, phone_key
 
 SESSION_TTL = 7 * 24 * 60 * 60
-SQLITE_BUSY_TIMEOUT = 5.0
+SQLITE_BUSY_TIMEOUT = 2.0
 SCHEMA_VERSION = 1
 EMAIL_ADDRESS = TypeAdapter(EmailStr)
 logger = logging.getLogger(__name__)
+
+
+class SessionRequired(Exception):
+    pass
+
+
+class SessionChanged(Exception):
+    pass
 
 
 def password_hash(password: str, salt: bytes) -> bytes:
@@ -157,19 +165,38 @@ class Accounts:
             token = self.create_session(db, user.id, previous)
         return user, token
 
-    @staticmethod
-    def create_session(db: sqlite3.Connection, user_id: str, previous: str | None) -> str:
+    def create_session(self, db: sqlite3.Connection, user_id: str, previous: str | None) -> str:
         now = int(time.time())
+        db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+        self.revoke_session(db, previous)
         token = secrets.token_urlsafe(32)
-        db.execute(
-            "DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?",
-            (now, token_hash(previous)),
-        )
         db.execute(
             "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
             (token_hash(token), user_id, now + SESSION_TTL),
         )
         return token
+
+    @staticmethod
+    def active_or_revoked_session(db: sqlite3.Connection, digest: bytes | None) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT user_id, revoked FROM sessions WHERE token_hash = ? AND expires_at > ?",
+            (digest, int(time.time())),
+        ).fetchone()
+
+    def revoke_session(
+        self, db: sqlite3.Connection, token: str | None, expected_user: str | None = None,
+    ) -> bool:
+        if not token:
+            return False
+        digest = token_hash(token)
+        row = self.active_or_revoked_session(db, digest)
+        if row is None:
+            return False
+        if row["revoked"] or (expected_user is not None and row["user_id"] != expected_user):
+            raise SessionChanged
+        # Keep a marker until expiry so a repeated rotation cannot issue another token.
+        db.execute("UPDATE sessions SET revoked = 1 WHERE token_hash = ?", (digest,))
+        return True
 
     def user_for_session(self, token: str | None) -> User | None:
         if not token:
@@ -179,34 +206,48 @@ class Accounts:
                 """
                 SELECT users.id, users.name, users.email, users.phone, users.city
                 FROM sessions JOIN users ON sessions.user_id = users.id
-                WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+                WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND sessions.revoked = 0
                 """,
                 (token_hash(token), int(time.time())),
             ).fetchone()
         return User.model_validate(dict(row)) if row else None
 
-    def logout(self, token: str | None) -> None:
-        if token:
-            with self.connection() as db:
-                db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
+    def logout(self, token: str | None, expected_user: str | None) -> bool:
+        if not token:
+            return False
+        with self.connection("IMMEDIATE") as db:
+            return self.revoke_session(db, token, expected_user)
 
-    def favorites(self, user_id: str) -> list[str]:
-        with self.connection() as db:
-            rows = db.execute(
-                "SELECT parking_id FROM favorites WHERE user_id = ? ORDER BY parking_id",
-                (user_id,),
-            ).fetchall()
+    @contextmanager
+    def favorite_access(self, token: str | None, expected_user: str, *, write: bool = False):
+        if not token:
+            raise SessionRequired
+        # Check the session and perform the operation in the same SQLite transaction.
+        with self.connection("IMMEDIATE" if write else "DEFERRED") as db:
+            row = self.active_or_revoked_session(db, token_hash(token))
+            if row is None or row["revoked"]:
+                raise SessionRequired
+            if row["user_id"] != expected_user:
+                raise SessionChanged
+            yield db, row["user_id"]
+
+    @staticmethod
+    def favorites(db: sqlite3.Connection, user_id: str) -> list[str]:
+        rows = db.execute(
+            "SELECT parking_id FROM favorites WHERE user_id = ? ORDER BY parking_id",
+            (user_id,),
+        ).fetchall()
         return [row["parking_id"] for row in rows]
 
-    def add_favorite(self, user_id: str, parking_id: str) -> None:
-        with self.connection() as db:
-            db.execute(
-                "INSERT INTO favorites (user_id, parking_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                (user_id, parking_id),
-            )
+    @staticmethod
+    def add_favorite(db: sqlite3.Connection, user_id: str, parking_id: str) -> None:
+        db.execute(
+            "INSERT INTO favorites (user_id, parking_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+            (user_id, parking_id),
+        )
 
-    def remove_favorite(self, user_id: str, parking_id: str) -> None:
-        with self.connection() as db:
-            db.execute(
-                "DELETE FROM favorites WHERE user_id = ? AND parking_id = ?", (user_id, parking_id)
-            )
+    @staticmethod
+    def remove_favorite(db: sqlite3.Connection, user_id: str, parking_id: str) -> None:
+        db.execute(
+            "DELETE FROM favorites WHERE user_id = ? AND parking_id = ?", (user_id, parking_id)
+        )

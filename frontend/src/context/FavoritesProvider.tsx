@@ -1,36 +1,28 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { accountJson, accountRequest, isUnauthorized } from '../lib/accountApi'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { accountJson, accountRequest, isConflict, isUnauthorized } from '../lib/accountApi'
 import type { User } from '../types'
 import { useAuth } from './AuthContext'
-
-type FavoritesState = { ids: string[] | null; pending: boolean; error: string | null }
-
-type FavoritesContextValue = FavoritesState & {
-  toggle: (id: string) => Promise<void>
-  reload: () => void
-}
-
-const FavoritesContext = createContext<FavoritesContextValue | null>(null)
+import { FavoritesContext, type FavoritesState } from './FavoritesContext'
 
 export function FavoritesProvider({ children, user }: { children: ReactNode; user: User }) {
-  const { expireSession } = useAuth()
+  const { refreshSession } = useAuth()
   const [state, setState] = useState<FavoritesState>({ ids: null, pending: true, error: null })
   const request = useRef<AbortController | null>(null)
 
   const load = useCallback((controller: AbortController, message: string | null = null) => {
-    return accountJson<string[]>('/favorites', { signal: controller.signal })
+    return accountJson<string[]>('/favorites', { signal: controller.signal, userId: user.id })
       .then((ids) => {
         if (!controller.signal.aborted) setState({ ids, pending: false, error: message })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
-        if (isUnauthorized(error)) expireSession(user)
+        if (isUnauthorized(error) || isConflict(error)) refreshSession()
         else setState({ ids: null, pending: false, error: 'Не удалось загрузить избранное.' })
       })
       .finally(() => {
         if (request.current === controller) request.current = null
       })
-  }, [expireSession, user])
+  }, [refreshSession, user.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -65,11 +57,12 @@ export function FavoritesProvider({ children, user }: { children: ReactNode; use
       await accountRequest(`/favorites/${encodeURIComponent(id)}`, {
         method: state.ids.includes(id) ? 'DELETE' : 'PUT',
         signal: controller.signal,
+        userId: user.id,
       })
     } catch (error) {
       if (controller.signal.aborted) return
-      if (isUnauthorized(error)) {
-        expireSession(user)
+      if (isUnauthorized(error) || isConflict(error)) {
+        refreshSession()
         return
       }
       message = 'Не удалось подтвердить изменение избранного.'
@@ -82,10 +75,4 @@ export function FavoritesProvider({ children, user }: { children: ReactNode; use
       {children}
     </FavoritesContext.Provider>
   )
-}
-
-export function useFavorites() {
-  const ctx = useContext(FavoritesContext)
-  if (!ctx) throw new Error('useFavorites must be used within FavoritesProvider')
-  return ctx
 }
