@@ -1,6 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './context/AuthProvider'
-import { ParkingsProvider } from './context/ParkingsContext'
+import { ParkingsProvider } from './context/ParkingsProvider'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { AuthPage } from './pages/AuthPage'
 import { FavoritesPage } from './pages/FavoritesPage'

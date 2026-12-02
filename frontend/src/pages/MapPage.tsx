@@ -202,7 +202,7 @@ export function MapPage() {
           <span> · {nearby.length}</span>
         </div>
         {parkings.some((parking) => parking.id === 'forest-lake') && (
-          <Link className="demo-link" to="/scheme/forest-lake">Открыть демо ML: Forest Lake</Link>
+          <Link className="demo-link" to="/scheme/forest-lake">Открыть Forest Lake</Link>
         )}
         {apiError || loading ? (
           <p className="map-empty" role="status">{apiError ?? 'Загружаем парковки…'}</p>

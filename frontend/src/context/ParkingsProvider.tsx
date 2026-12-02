@@ -1,12 +1,9 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { Parking } from '../types'
-
-type State = { parkings: Parking[]; loading: boolean; error: string | null }
-
-const context = createContext<State | null>(null)
+import { ParkingsContext, type ParkingsState } from './ParkingsContext'
 
 export function ParkingsProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<State>({ parkings: [], loading: true, error: null })
+  const [state, setState] = useState<ParkingsState>({ parkings: [], loading: true, error: null })
 
   useEffect(() => {
     const stop = new AbortController()
@@ -38,11 +35,5 @@ export function ParkingsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  return <context.Provider value={state}>{children}</context.Provider>
-}
-
-export function useParkings() {
-  const value = useContext(context)
-  if (!value) throw new Error('useParkings must be used within ParkingsProvider')
-  return value
+  return <ParkingsContext.Provider value={state}>{children}</ParkingsContext.Provider>
 }
