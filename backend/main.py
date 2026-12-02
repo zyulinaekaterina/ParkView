@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from .account_api import account_router
 from .accounts import Accounts
 from .occupancy import CAMERA_ID, ROOT, OccupancyService, load_catalog
-from .schema import Parking
+from .schema import AccountError, Health, Parking
 
 DEMO_ID = "forest-lake"
 
@@ -88,8 +88,9 @@ def create_app(service: OccupancyService | None = None, *, db_path: Path | None 
             })
         return result
 
-    @app.get("/api/v1/health")
-    def health():
+    @app.get("/api/v1/health", response_model=Health)
+    def health(response: Response):
+        response.headers["Cache-Control"] = "no-store"
         occupancy = app.state.occupancy
         return {"status": "ok", "mode": occupancy.mode, "dataAvailable": occupancy.current() is not None}
 
@@ -98,7 +99,10 @@ def create_app(service: OccupancyService | None = None, *, db_path: Path | None 
         response.headers["Cache-Control"] = "no-store"
         return parking_list()
 
-    @app.get("/api/v1/parkings/{parking_id}", response_model=Parking)
+    @app.get(
+        "/api/v1/parkings/{parking_id}", response_model=Parking,
+        responses={404: {"model": AccountError, "description": "Парковка не найдена."}},
+    )
     def parking(parking_id: str, response: Response):
         response.headers["Cache-Control"] = "no-store"
         for item in parking_list():

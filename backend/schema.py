@@ -5,6 +5,7 @@ from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, f
 
 SpotStatus = Literal["free", "occupied", "uncovered"]
 Availability = Literal["live", "demo", "unavailable"]
+RunMode = Literal["live", "demo", "off"]
 
 
 class Spot(BaseModel):
@@ -40,7 +41,13 @@ class Parking(BaseModel):
     entranceLabel: str
     showOnMap: bool
     availability: Availability
-    updatedAt: float | None = None
+    updatedAt: float | None
+
+
+class Health(BaseModel):
+    status: Literal["ok"]
+    mode: RunMode
+    dataAvailable: bool
 
 
 def phone_key(value: str) -> str | None:

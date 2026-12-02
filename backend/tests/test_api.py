@@ -57,6 +57,21 @@ class ApiTests(unittest.TestCase):
         service._snapshot = Snapshot({"A-1": "free"}, time.time(), time.monotonic() - MAX_LIVE_AGE - 1)
         self.assertIsNone(service.current())
 
+    def test_openapi_publishes_health_and_required_nullable_parking_timestamp(self):
+        with TestClient(create_app(OccupancyService("off"), db_path=self.db_path)) as client:
+            response = client.get("/api/v1/health")
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(response.json(), {"status": "ok", "mode": "off", "dataAvailable": False})
+            schema = client.get("/openapi.json").json()
+        paths = schema["paths"]
+        health = paths["/api/v1/health"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertEqual(health, {"$ref": "#/components/schemas/Health"})
+        detail = paths["/api/v1/parkings/{parking_id}"]["get"]["responses"]["404"]
+        self.assertEqual(detail["content"]["application/json"]["schema"], {"$ref": "#/components/schemas/AccountError"})
+        parking = schema["components"]["schemas"]["Parking"]
+        self.assertIn("updatedAt", parking["required"])
+        self.assertEqual({entry["type"] for entry in parking["properties"]["updatedAt"]["anyOf"]}, {"number", "null"})
+
 
 if __name__ == "__main__":
     unittest.main()
