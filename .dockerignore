@@ -1,0 +1,12 @@
+.git
+.venv
+.tools.local
+data
+**/node_modules
+**/dist
+**/__pycache__
+**/.env
+**/.env.*
+**/*.local
+**/*.log
+**/*.tsbuildinfo
