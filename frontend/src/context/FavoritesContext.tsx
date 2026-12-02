@@ -1,75 +1,86 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { accountJson, accountRequest, isUnauthorized } from '../lib/accountApi'
+import type { User } from '../types'
 import { useAuth } from './AuthContext'
 
-type FavoritesContextValue = {
-  ids: string[]
-  isFavorite: (id: string) => boolean
-  toggle: (id: string) => void
+type FavoritesState = { ids: string[] | null; pending: boolean; error: string | null }
+
+type FavoritesContextValue = FavoritesState & {
+  toggle: (id: string) => Promise<void>
+  reload: () => void
 }
 
 const FavoritesContext = createContext<FavoritesContextValue | null>(null)
 
-function keyFor(userId: string) {
-  return `parkview_favorites_${userId}`
-}
+export function FavoritesProvider({ children, user }: { children: ReactNode; user: User }) {
+  const { expireSession } = useAuth()
+  const [state, setState] = useState<FavoritesState>({ ids: null, pending: true, error: null })
+  const request = useRef<AbortController | null>(null)
 
-function readIds(userId: string): string[] {
-  const raw = localStorage.getItem(keyFor(userId))
-  if (!raw) {
-    const seeded = userId === 'demo-user' ? ['forest-lake'] : []
-    localStorage.setItem(keyFor(userId), JSON.stringify(seeded))
-    return seeded
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as string[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    localStorage.removeItem(keyFor(userId))
-    return []
-  }
-}
-
-export function FavoritesProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth()
-  const [ids, setIds] = useState<string[]>(() => (user ? readIds(user.id) : []))
+  const load = useCallback((controller: AbortController, message: string | null = null) => {
+    return accountJson<string[]>('/favorites', { signal: controller.signal })
+      .then((ids) => {
+        if (!controller.signal.aborted) setState({ ids, pending: false, error: message })
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        if (isUnauthorized(error)) expireSession(user)
+        else setState({ ids: null, pending: false, error: 'Не удалось загрузить избранное.' })
+      })
+      .finally(() => {
+        if (request.current === controller) request.current = null
+      })
+  }, [expireSession, user])
 
   useEffect(() => {
-    setIds(user ? readIds(user.id) : [])
-  }, [user])
+    const controller = new AbortController()
+    request.current = controller
+    void load(controller)
+    return () => {
+      request.current?.abort()
+      request.current = null
+    }
+  }, [load])
 
-  const value = useMemo<FavoritesContextValue>(() => {
-    if (!user) {
-      return {
-        ids: [],
-        isFavorite: () => false,
-        toggle: () => undefined,
+  function startRequest() {
+    if (request.current) return null
+    const controller = new AbortController()
+    request.current = controller
+    setState((current) => ({ ...current, pending: true, error: null }))
+    return controller
+  }
+
+  function reload() {
+    const controller = startRequest()
+    if (controller) void load(controller)
+  }
+
+  async function toggle(id: string) {
+    if (!state.ids) return
+    const controller = startRequest()
+    if (!controller) return
+
+    let message: string | null = null
+    try {
+      await accountRequest(`/favorites/${encodeURIComponent(id)}`, {
+        method: state.ids.includes(id) ? 'DELETE' : 'PUT',
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (isUnauthorized(error)) {
+        expireSession(user)
+        return
       }
+      message = 'Не удалось подтвердить изменение избранного.'
     }
-    return {
-      ids,
-      isFavorite: (id) => ids.includes(id),
-      toggle: (id) => {
-        setIds((current) => {
-          const next = current.includes(id)
-            ? current.filter((item) => item !== id)
-            : [...current, id]
-          localStorage.setItem(keyFor(user.id), JSON.stringify(next))
-          return next
-        })
-      },
-    }
-  }, [ids, user])
+    if (!controller.signal.aborted) await load(controller, message)
+  }
 
   return (
-    <FavoritesContext.Provider value={value}>{children}</FavoritesContext.Provider>
+    <FavoritesContext.Provider value={{ ...state, toggle, reload }}>
+      {children}
+    </FavoritesContext.Provider>
   )
 }
 

@@ -4,23 +4,25 @@ import { Logo } from '../components/Logo'
 import { useAuth } from '../context/AuthContext'
 
 export function AuthPage() {
-  const { user, login, register } = useAuth()
+  const { user, login, register, pending } = useAuth()
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [error, setError] = useState<string | null>(null)
-  const [email, setEmail] = useState('name@mail.ru')
-  const [password, setPassword] = useState('password')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [city, setCity] = useState('Москва')
 
   if (user) return <Navigate to="/" replace />
 
-  function onSubmit(event: FormEvent) {
+  async function onSubmit(event: FormEvent) {
     event.preventDefault()
+    if (pending) return
+    setError(null)
     const result =
       mode === 'login'
-        ? login(email, password)
-        : register({ name, email, phone, city, password })
+        ? await login({ login: email, password })
+        : await register({ name, email, phone, city, password })
     setError(result)
   }
 
@@ -63,6 +65,8 @@ export function AuthPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Алексей"
+                  autoComplete="name"
+                  maxLength={100}
                   required
                 />
               </label>
@@ -72,6 +76,9 @@ export function AuthPage() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+7 900 000-00-00"
+                  type="tel"
+                  autoComplete="tel"
+                  maxLength={40}
                 />
               </label>
               <label>
@@ -80,6 +87,8 @@ export function AuthPage() {
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   placeholder="Москва"
+                  autoComplete="address-level2"
+                  maxLength={100}
                   required
                 />
               </label>
@@ -87,11 +96,14 @@ export function AuthPage() {
           )}
 
           <label>
-            Email или телефон
+            {mode === 'login' ? 'Email или телефон' : 'Email'}
             <input
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@mail.ru"
+              type={mode === 'login' ? 'text' : 'email'}
+              autoComplete="username"
+              maxLength={254}
               required
             />
           </label>
@@ -103,20 +115,23 @@ export function AuthPage() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               required
-              minLength={6}
+              minLength={mode === 'register' ? 6 : undefined}
+              maxLength={256}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
             />
           </label>
 
-          {error && <div className="auth-error">{error}</div>}
+          {error && <div className="auth-error" role="alert">{error}</div>}
 
           {mode === 'login' ? (
             <>
-              <button type="submit" className="btn-primary">
-                Войти
+              <button type="submit" className="btn-primary" disabled={pending}>
+                {pending ? 'Входим…' : 'Войти'}
               </button>
               <button
                 type="button"
                 className="btn-ghost"
+                disabled={pending}
                 onClick={() => {
                   setMode('register')
                   setError(null)
@@ -128,15 +143,17 @@ export function AuthPage() {
             </>
           ) : (
             <>
-              <button type="submit" className="btn-primary">
-                Зарегистрироваться
+              <button type="submit" className="btn-primary" disabled={pending}>
+                {pending ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
               </button>
               <button
                 type="button"
                 className="btn-ghost"
+                disabled={pending}
                 onClick={() => {
                   setMode('login')
                   setError(null)
+                  setPassword('')
                 }}
               >
                 Уже есть аккаунт

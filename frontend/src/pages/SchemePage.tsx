@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { UserMenu } from '../components/UserMenu'
+import { FavoritesStatus } from '../components/FavoritesStatus'
 import { useAuth } from '../context/AuthContext'
 import { useFavorites } from '../context/FavoritesContext'
 import { useParkings } from '../context/ParkingsContext'
@@ -11,7 +12,7 @@ export function SchemePage() {
   const { id } = useParams()
   const { parkings, loading, error } = useParkings()
   const parking = parkings.find((item) => item.id === id)
-  const { isFavorite, toggle } = useFavorites()
+  const { ids, toggle, pending } = useFavorites()
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   const selected = useMemo(() => {
@@ -24,7 +25,7 @@ export function SchemePage() {
 
   const current = parking
   const ratio = current.occupancy.total ? current.occupancy.free / current.occupancy.total : 0
-  const favorite = isFavorite(current.id)
+  const favorite = ids?.includes(current.id) ?? false
 
   function openRoute() {
     const url = `https://yandex.ru/maps/?rtext=~${current.lat},${current.lng}&rtt=auto`
@@ -45,7 +46,7 @@ export function SchemePage() {
           <div className="occupancy">
             <strong>
               {parking.availability === 'unavailable'
-                ? 'Данные о занятости недоступны'
+                ? 'Нет данных'
                 : <>{parking.occupancy.free} / {parking.occupancy.total} мест свободно</>}
             </strong>
             {parking.availability !== 'unavailable' && (
@@ -75,6 +76,8 @@ export function SchemePage() {
             className={`icon-round ${favorite ? 'is-fav' : ''}`}
             onClick={() => toggle(parking.id)}
             aria-label="Избранное"
+            aria-pressed={favorite}
+            disabled={ids === null || pending}
           >
             <svg width="18" height="18" viewBox="0 0 24 24">
               <path
@@ -119,6 +122,7 @@ export function SchemePage() {
         </section>
 
         <aside className="scheme-side">
+          <FavoritesStatus />
           <section className="side-card">
             <h2>Камеры</h2>
             <ul className="camera-list">

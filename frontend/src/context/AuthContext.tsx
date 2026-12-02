@@ -1,148 +1,96 @@
 import {
   createContext,
+  useCallback,
   useContext,
-  useMemo,
+  useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
-
-export type User = {
-  id: string
-  name: string
-  email: string
-  phone: string
-  city: string
-}
-
-type StoredUser = User & { password: string }
+import { AccountApiError, accountJson, accountRequest, isUnauthorized } from '../lib/accountApi'
+import type { LoginRequest, RegisterRequest, User } from '../types'
 
 type AuthContextValue = {
   user: User | null
-  login: (login: string, password: string) => string | null
-  register: (payload: {
-    name: string
-    email: string
-    phone: string
-    city: string
-    password: string
-  }) => string | null
-  logout: () => void
+  pending: boolean
+  login: (body: LoginRequest) => Promise<string | null>
+  register: (body: RegisterRequest) => Promise<string | null>
+  logout: () => Promise<string | null>
+  expireSession: (expected: User) => void
 }
 
-const USERS_KEY = 'parkview_users'
-const SESSION_KEY = 'parkview_session'
-const DEFAULT_CITY = 'Москва'
+type SessionState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; user: User | null }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-function normalizePhone(value: string): string {
-  return value.replace(/\D/g, '')
-}
-
-function normalizeEmail(value: string): string {
-  return value.trim().toLowerCase()
-}
-
-function readUsers(): StoredUser[] {
-  const raw = localStorage.getItem(USERS_KEY)
-  if (!raw) {
-    const demo: StoredUser = {
-      id: 'demo-user',
-      name: 'Алексей',
-      email: 'name@mail.ru',
-      phone: '+7 900 000-00-00',
-      city: DEFAULT_CITY,
-      password: 'password',
-    }
-    localStorage.setItem(USERS_KEY, JSON.stringify([demo]))
-    return [demo]
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as StoredUser[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    localStorage.removeItem(USERS_KEY)
-    return []
-  }
-}
-
-function writeUsers(users: StoredUser[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users))
-}
-
-function toPublic(user: StoredUser): User {
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    phone: user.phone,
-    city: user.city || DEFAULT_CITY,
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(() => {
-    const sessionId = localStorage.getItem(SESSION_KEY)
-    if (!sessionId) return null
-    const found = readUsers().find((item) => item.id === sessionId)
-    return found ? toPublic(found) : null
-  })
+  const [session, setSession] = useState<SessionState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const [pending, setPending] = useState(false)
+  const inFlight = useRef(false)
 
-  const value = useMemo<AuthContextValue>(
-    () => ({
-      user,
-      login: (login, password) => {
-        const users = readUsers()
-        const normalizedLogin = normalizeEmail(login)
-        const found = users.find((item) => {
-          if (item.password !== password) return false
-          return (
-            normalizeEmail(item.email) === normalizedLogin ||
-            normalizePhone(item.phone) === normalizePhone(login)
-          )
-        })
-        if (!found) return 'Неверный логин или пароль'
-        localStorage.setItem(SESSION_KEY, found.id)
-        setUser(toPublic(found))
-        return null
-      },
-      register: ({ name, email, phone, city, password }) => {
-        const users = readUsers()
-        const normalizedEmail = normalizeEmail(email)
-        const normalizedPhone = normalizePhone(phone)
-        const normalizedCity = city.trim()
+  useEffect(() => {
+    const stop = new AbortController()
+    accountJson<User>('/auth/me', { signal: stop.signal })
+      .then((user) => {
+        if (!stop.signal.aborted) setSession({ status: 'ready', user })
+      })
+      .catch((error: unknown) => {
+        if (stop.signal.aborted) return
+        setSession(isUnauthorized(error) ? { status: 'ready', user: null } : { status: 'error' })
+      })
+    return () => stop.abort()
+  }, [attempt])
 
-        if (
-          users.some(
-            (item) =>
-              normalizeEmail(item.email) === normalizedEmail ||
-              (normalizedPhone && normalizePhone(item.phone) === normalizedPhone),
-          )
-        ) {
-          return 'Пользователь с таким email или телефоном уже зарегистрирован'
-        }
+  async function changeSession(action: () => Promise<User | null>): Promise<string | null> {
+    if (inFlight.current) return null
+    inFlight.current = true
+    setPending(true)
+    try {
+      setSession({ status: 'ready', user: await action() })
+      return null
+    } catch (error) {
+      return error instanceof AccountApiError ? error.message : 'Сервер аккаунтов недоступен. Повторите попытку.'
+    } finally {
+      inFlight.current = false
+      setPending(false)
+    }
+  }
 
-        const created: StoredUser = {
-          id: crypto.randomUUID(),
-          name: name.trim() || normalizedEmail.split('@')[0],
-          email: email.trim(),
-          phone: phone.trim(),
-          city: normalizedCity,
-          password,
-        }
-        writeUsers([...users, created])
-        localStorage.setItem(SESSION_KEY, created.id)
-        setUser(toPublic(created))
-        return null
-      },
-      logout: () => {
-        localStorage.removeItem(SESSION_KEY)
-        setUser(null)
-      },
+  const expireSession = useCallback((expected: User) => {
+    setSession((current) =>
+      current.status === 'ready' && current.user === expected ? { status: 'ready', user: null } : current,
+    )
+  }, [])
+
+  function retry() {
+    setSession({ status: 'loading' })
+    setAttempt((current) => current + 1)
+  }
+
+  if (session.status === 'loading') {
+    return <p className="empty-state" role="status">Проверяем сессию…</p>
+  }
+  if (session.status === 'error') {
+    return (
+      <div className="empty-state">
+        <p role="status">Не удалось подключиться к серверу аккаунтов.</p>
+        <button type="button" className="btn-primary empty-cta" onClick={retry}>Повторить</button>
+      </div>
+    )
+  }
+
+  const value: AuthContextValue = {
+    user: session.user,
+    pending,
+    login: (body) => changeSession(() => accountJson<User>('/auth/login', { method: 'POST', body })),
+    register: (body) => changeSession(() => accountJson<User>('/auth/register', { method: 'POST', body })),
+    logout: () => changeSession(async () => {
+      await accountRequest('/auth/session', { method: 'DELETE' })
+      return null
     }),
-    [user],
-  )
+    expireSession,
+  }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

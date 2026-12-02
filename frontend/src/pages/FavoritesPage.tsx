@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { Logo } from '../components/Logo'
+import { FavoritesStatus } from '../components/FavoritesStatus'
 import { MiniScheme } from '../components/MiniScheme'
 import { UserMenu } from '../components/UserMenu'
 import { useAuth } from '../context/AuthContext'
@@ -8,10 +9,10 @@ import { useParkings } from '../context/ParkingsContext'
 
 export function FavoritesPage() {
   const { user } = useAuth()
-  const { ids, toggle, isFavorite } = useFavorites()
+  const { ids, toggle, pending } = useFavorites()
   const navigate = useNavigate()
   const { parkings, loading, error } = useParkings()
-  const items = parkings.filter((item) => ids.includes(item.id))
+  const items = parkings.filter((item) => ids?.includes(item.id))
 
   return (
     <div className="lk-page">
@@ -38,7 +39,8 @@ export function FavoritesPage() {
           <UserMenu />
         </header>
 
-        {error || loading ? (
+        <FavoritesStatus />
+        {ids === null ? null : error || loading ? (
           <p className="empty-state" role="status">{error ?? 'Загружаем парковки…'}</p>
         ) : items.length === 0 ? (
           <div className="empty-state">
@@ -55,9 +57,10 @@ export function FavoritesPage() {
                   type="button"
                   className="fav-heart"
                   aria-label="Убрать из избранного"
+                  disabled={pending}
                   onClick={() => toggle(parking.id)}
                 >
-                  <HeartIcon filled={isFavorite(parking.id)} />
+                  <HeartIcon filled />
                 </button>
                 <button
                   type="button"

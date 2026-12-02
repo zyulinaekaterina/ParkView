@@ -1,3 +1,21 @@
+export type User = {
+  id: string
+  name: string
+  email: string
+  phone: string
+  city: string
+}
+
+export type LoginRequest = { login: string; password: string }
+
+export type RegisterRequest = {
+  name: string
+  email: string
+  phone?: string
+  city: string
+  password: string
+}
+
 export type SpotStatus = 'free' | 'occupied' | 'uncovered'
 
 export type ParkingType = 'bc' | 'jk'

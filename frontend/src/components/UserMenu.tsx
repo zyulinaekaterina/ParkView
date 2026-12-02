@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
 export function UserMenu() {
-  const { user, logout } = useAuth()
+  const { user, logout, pending } = useAuth()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   if (!user) return null
 
@@ -43,13 +44,15 @@ export function UserMenu() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              logout()
-              navigate('/login')
+            disabled={pending}
+            onClick={async () => {
+              setError(null)
+              setError(await logout())
             }}
           >
-            Выйти
+            {pending ? 'Выходим…' : 'Выйти'}
           </button>
+          {error && <p className="auth-error" role="alert">{error}</p>}
         </div>
       )}
     </div>
