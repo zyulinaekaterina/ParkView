@@ -19,7 +19,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt -c backend/constraints.txt
 npm --prefix frontend ci
 npm --prefix frontend run build
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+.\scripts\start.ps1
 ```
 
 Откройте http://127.0.0.1:8000 и выберите **«Создать аккаунт»**. Используйте вымышленные данные и пароль только для этого стенда. Регистрация сразу открывает карту. Нажмите **«Открыть демо ML: Forest Lake»**, отметьте схему сердцем и проверьте список через **Профиль → Избранное**. При следующем входе можно использовать email или указанный при регистрации телефон.
@@ -44,7 +44,7 @@ docker compose up --build --wait
 
 В PowerShell до запуска бэкенда задайте `PARKVIEW_MODE=live` и `PARKVIEW_SOURCE` для **размеченного** потока Forest Lake из `ml/examples/demo_cameras.json`. Для другой версии разметки той же камеры есть `PARKVIEW_ZONES`. Не передавайте права доступа или URL с паролем через API. При отсутствии кадров или устаревшем снимке статусы сбрасываются в «нет данных». Для возврата к демо удалите переменную `PARKVIEW_MODE` или задайте `demo`.
 
-Compose передаёт эти переменные в контейнер. Если задаёте `PARKVIEW_ZONES`, файл должен быть доступен по указанному пути внутри контейнера.
+Запускайте режим камеры через `scripts/start.ps1` или Compose. Они отключают нативные журналы OpenCV и FFmpeg, в которых может появиться адрес источника. Compose передаёт настройки источника в контейнер. Если задаёте `PARKVIEW_ZONES`, файл должен быть доступен по указанному пути внутри контейнера.
 
 ## Проверки
 

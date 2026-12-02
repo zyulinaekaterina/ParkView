@@ -12,6 +12,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -28,7 +30,7 @@ from parkview_ml import (
     save_zones,
 )
 from parkview_ml.inference import occupancy_from_detections, spot_coverage
-from parkview_ml.stream import grab_one_frame, iter_file_frames
+from parkview_ml.stream import LiveFrameReader, grab_one_frame, iter_file_frames
 
 EXAMPLE_ZONES = Path(__file__).resolve().parent.parent / "examples" / "zones_example.json"
 
@@ -168,6 +170,23 @@ class SmoothingTest(unittest.TestCase):
 
 
 class StreamTest(unittest.TestCase):
+    def test_reader_failure_does_not_log_source(self) -> None:
+        source = "private-camera-source"
+        attempted = Event()
+
+        def fail_capture(value):
+            attempted.set()
+            raise RuntimeError(value)
+
+        with patch("parkview_ml.stream._open", side_effect=fail_capture):
+            with self.assertLogs("parkview_ml.stream", level="ERROR") as messages:
+                reader = LiveFrameReader(source).start()
+                try:
+                    self.assertTrue(attempted.wait(timeout=5))
+                finally:
+                    reader.stop()
+        self.assertNotIn(source, "\n".join(messages.output))
+
     def test_file_frames_and_grab(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             video = os.path.join(tmp, "v.avi")

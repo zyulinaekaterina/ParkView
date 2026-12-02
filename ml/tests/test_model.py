@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from parkview_ml import OCCUPIED, load_zones
 from parkview_ml.inference import detect_occupancy
@@ -37,11 +38,18 @@ def occupied(result) -> set[str]:
     return {k for k, v in result.spots.items() if v.status == OCCUPIED}
 
 
+def load_fixture_frame() -> np.ndarray:
+    frame = cv2.imdecode(np.fromfile(FRAME, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None:
+        raise ValueError(f"Не удалось декодировать тестовый кадр {FRAME.name}")
+    return frame
+
+
 @unittest.skipUnless(HAS_ORT and DEFAULT_ONNX.exists(), "нет onnxruntime или weights/yolo11n.onnx")
 class OnnxModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.frame = cv2.imread(str(FRAME))
+        cls.frame = load_fixture_frame()
         cls.zones = load_zones(ZONES)
         cls.detector = load_model(str(DEFAULT_ONNX), imgsz=1280)
 
@@ -68,7 +76,7 @@ class OnnxModelTest(unittest.TestCase):
 )
 class OnnxMatchesPytorchTest(unittest.TestCase):
     def test_same_boxes(self) -> None:
-        frame = cv2.imread(str(FRAME))
+        frame = load_fixture_frame()
         a = load_model(str(DEFAULT_PT), imgsz=1280).detect(frame)
         b = load_model(str(DEFAULT_ONNX), imgsz=1280).detect(frame)
         self.assertEqual(len(a), len(b))

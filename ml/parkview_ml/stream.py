@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -21,6 +22,8 @@ from typing import Iterator
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 def _open(source: str) -> cv2.VideoCapture:
@@ -51,7 +54,7 @@ class LiveFrameReader:
         self._thread: threading.Thread | None = None
 
     def start(self) -> "LiveFrameReader":
-        self._thread = threading.Thread(target=self._run, name=f"frames:{self.source}", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="camera-frame-reader", daemon=True)
         self._thread.start()
         return self
 
@@ -68,19 +71,27 @@ class LiveFrameReader:
             return self._frame.copy()
 
     def _run(self) -> None:
+        try:
+            self._read_frames()
+        except Exception:
+            logger.error("Camera frame reader stopped; check the configured source")
+
+    def _read_frames(self) -> None:
         while not self._stop.is_set():
             cap = _open(self.source)
             if not cap.isOpened():
                 cap.release()
                 self._stop.wait(self.reconnect_delay_s)
                 continue
-            while not self._stop.is_set():
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                with self._lock:
-                    self._frame, self._frame_time = frame, time.time()
-            cap.release()
+            try:
+                while not self._stop.is_set():
+                    ok, frame = cap.read()
+                    if not ok:
+                        break
+                    with self._lock:
+                        self._frame, self._frame_time = frame, time.time()
+            finally:
+                cap.release()
             self._stop.wait(self.reconnect_delay_s)
 
 
