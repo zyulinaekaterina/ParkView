@@ -29,4 +29,6 @@ export type Parking = {
   rows: Spot[][]
   entranceLabel: string
   showOnMap: boolean
+  availability: 'live' | 'demo' | 'unavailable'
+  updatedAt: number | null
 }

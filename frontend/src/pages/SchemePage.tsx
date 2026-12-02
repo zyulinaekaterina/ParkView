@@ -3,25 +3,27 @@ import { Link, Navigate, useParams } from 'react-router-dom'
 import { UserMenu } from '../components/UserMenu'
 import { useAuth } from '../context/AuthContext'
 import { useFavorites } from '../context/FavoritesContext'
-import { getParkingById } from '../data/parkings'
+import { useParkings } from '../context/ParkingsContext'
 import type { Spot } from '../types'
 
 export function SchemePage() {
   const { user } = useAuth()
   const { id } = useParams()
-  const parking = id ? getParkingById(id) : undefined
+  const { parkings, loading, error } = useParkings()
+  const parking = parkings.find((item) => item.id === id)
   const { isFavorite, toggle } = useFavorites()
-  const [selectedId, setSelectedId] = useState<string | null>('B-6')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
 
   const selected = useMemo(() => {
     if (!parking || !selectedId) return null
     return parking.rows.flat().find((spot) => spot.id === selectedId) ?? null
   }, [parking, selectedId])
 
+  if (error || loading) return <p className="empty-state" role="status">{error ?? 'Загружаем схему…'}</p>
   if (!parking) return <Navigate to="/" replace />
 
   const current = parking
-  const ratio = current.occupancy.free / current.occupancy.total
+  const ratio = current.occupancy.total ? current.occupancy.free / current.occupancy.total : 0
   const favorite = isFavorite(current.id)
 
   function openRoute() {
@@ -36,21 +38,27 @@ export function SchemePage() {
           <nav className="crumbs">
             <Link to="/">Главная</Link>
             <span>›</span>
-            <span>({user?.city}) {parking.name}</span>
+            <span>{parking.id === 'forest-lake' ? parking.name : '(' + user?.city + ') ' + parking.name}</span>
             <span>›</span>
             <strong>{parking.level}</strong>
           </nav>
           <div className="occupancy">
             <strong>
-              {parking.occupancy.free} / {parking.occupancy.total} мест свободно
+              {parking.availability === 'unavailable'
+                ? 'Данные о занятости недоступны'
+                : <>{parking.occupancy.free} / {parking.occupancy.total} мест свободно</>}
             </strong>
-            <div className="occupancy-bar">
-              <span style={{ width: `${Math.max(8, ratio * 100)}%` }} />
-            </div>
+            {parking.availability !== 'unavailable' && (
+              <div className="occupancy-bar"><span style={{ width: (ratio * 100) + '%' }} /></div>
+            )}
+            {parking.availability === 'demo' && <p>Демо: модель обработала сохранённый кадр, не прямой эфир.</p>}
+            {parking.availability === 'live' && parking.updatedAt && (
+              <p>Обновлено: {new Date(parking.updatedAt * 1000).toLocaleTimeString('ru-RU')}</p>
+            )}
           </div>
         </div>
         <div className="scheme-header-right">
-          <button type="button" className="route-btn" onClick={openRoute}>
+          {parking.id !== 'forest-lake' && <button type="button" className="route-btn" onClick={openRoute}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M5 19V7.8L12 4l7 3.8V19"
@@ -61,7 +69,7 @@ export function SchemePage() {
               <path d="M12 22V12" stroke="currentColor" strokeWidth="1.8" />
             </svg>
             Маршрут
-          </button>
+          </button>}
           <button
             type="button"
             className={`icon-round ${favorite ? 'is-fav' : ''}`}
@@ -122,7 +130,7 @@ export function SchemePage() {
                       <path d="M16 10.5 21 8v8l-5-2.5" stroke="currentColor" strokeWidth="1.6" />
                     </svg>
                   </span>
-                  {camera.name}
+                  {camera.name}{parking.availability === 'demo' ? ' (кадр для демо)' : ''}
                   <span className={`cam-dot ${camera.online ? 'is-on' : ''}`} />
                 </li>
               ))}
@@ -147,7 +155,7 @@ export function SchemePage() {
           <section className="privacy-note">
             <span className="privacy-ico">i</span>
             <p>
-              Видео не передаётся и не хранится. Показан только статус мест, рассчитанный алгоритмом: это соответствует требованиям 152-ФЗ.
+              API передаёт только статусы мест, а не кадры с камеры.
             </p>
           </section>
 

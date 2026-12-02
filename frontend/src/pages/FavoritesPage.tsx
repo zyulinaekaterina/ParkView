@@ -4,12 +4,13 @@ import { MiniScheme } from '../components/MiniScheme'
 import { UserMenu } from '../components/UserMenu'
 import { useAuth } from '../context/AuthContext'
 import { useFavorites } from '../context/FavoritesContext'
-import { parkings } from '../data/parkings'
+import { useParkings } from '../context/ParkingsContext'
 
 export function FavoritesPage() {
   const { user } = useAuth()
   const { ids, toggle, isFavorite } = useFavorites()
   const navigate = useNavigate()
+  const { parkings, loading, error } = useParkings()
   const items = parkings.filter((item) => ids.includes(item.id))
 
   return (
@@ -37,7 +38,9 @@ export function FavoritesPage() {
           <UserMenu />
         </header>
 
-        {items.length === 0 ? (
+        {error || loading ? (
+          <p className="empty-state" role="status">{error ?? 'Загружаем парковки…'}</p>
+        ) : items.length === 0 ? (
           <div className="empty-state">
             <p>Пока нет избранных схем.</p>
             <Link to="/" className="btn-primary empty-cta">

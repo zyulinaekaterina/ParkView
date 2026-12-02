@@ -6,7 +6,6 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { parkings } from '../data/parkings'
 import { useAuth } from './AuthContext'
 
 type FavoritesContextValue = {
@@ -24,7 +23,7 @@ function keyFor(userId: string) {
 function readIds(userId: string): string[] {
   const raw = localStorage.getItem(keyFor(userId))
   if (!raw) {
-    const seeded = userId === 'demo-user' ? parkings.map((item) => item.id) : []
+    const seeded = userId === 'demo-user' ? ['forest-lake'] : []
     localStorage.setItem(keyFor(userId), JSON.stringify(seeded))
     return seeded
   }

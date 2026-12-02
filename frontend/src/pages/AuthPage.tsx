@@ -42,6 +42,7 @@ export function AuthPage() {
 
       <section className="auth-panel">
         <form className="auth-card" onSubmit={onSubmit}>
+          <p className="auth-subtitle">Локальное демо. Используйте тестовые данные, не вводите настоящий пароль.</p>
           {mode === 'login' ? (
             <>
               <h2>Добро пожаловать</h2>

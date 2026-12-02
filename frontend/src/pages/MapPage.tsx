@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Logo } from '../components/Logo'
 import { MiniScheme } from '../components/MiniScheme'
 import { SearchMap } from '../components/SearchMap'
 import { UserMenu } from '../components/UserMenu'
 import { useAuth } from '../context/AuthContext'
-import { defaultCenter, parkings } from '../data/parkings'
+import { defaultCenter } from '../data/parkings'
+import { useParkings } from '../context/ParkingsContext'
 import { formatDistance, haversineMeters, SEARCH_RADIUS_M } from '../lib/geo'
 import { geocode } from '../lib/geocoding'
 import type { ParkingType } from '../types'
@@ -17,6 +18,7 @@ const DEFAULT_QUERY = 'ул. Тверская, 14'
 export function MapPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const { parkings, loading, error: apiError } = useParkings()
   const city = user?.city.trim() ?? ''
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [center, setCenter] = useState(defaultCenter)
@@ -50,11 +52,13 @@ export function MapPage() {
     if (q.length < 2 || city.toLowerCase() !== 'москва') return []
     return parkings.filter(
       (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.address.toLowerCase().includes(q) ||
-        item.shortName.toLowerCase().includes(q),
+        item.showOnMap && (
+          item.name.toLowerCase().includes(q) ||
+          item.address.toLowerCase().includes(q) ||
+          item.shortName.toLowerCase().includes(q)
+        ),
     )
-  }, [city, query])
+  }, [city, query, parkings])
 
   const nearby = useMemo(() => {
     return parkings
@@ -66,7 +70,7 @@ export function MapPage() {
       .filter((item) => item.distance <= SEARCH_RADIUS_M)
       .filter((item) => typeFilter === 'all' || item.parking.type === typeFilter)
       .sort((a, b) => a.distance - b.distance)
-  }, [center, typeFilter])
+  }, [center, typeFilter, parkings])
 
   function applySearch(nextQuery: string, nextCenter = defaultCenter) {
     setQuery(nextQuery)
@@ -81,7 +85,7 @@ export function MapPage() {
       suggestions[0] ??
       (city.toLowerCase() === 'москва'
         ? parkings.find((item) =>
-            item.address.toLowerCase().includes(query.trim().toLowerCase()),
+            item.showOnMap && item.address.toLowerCase().includes(query.trim().toLowerCase()),
           )
         : undefined)
     if (match) {
@@ -197,10 +201,16 @@ export function MapPage() {
           Парковки в радиусе {SEARCH_RADIUS_M} м
           <span> · {nearby.length}</span>
         </div>
-        {nearby.length > 0 ? (
+        {parkings.some((parking) => parking.id === 'forest-lake') && (
+          <Link className="demo-link" to="/scheme/forest-lake">Открыть демо ML: Forest Lake</Link>
+        )}
+        {apiError || loading ? (
+          <p className="map-empty" role="status">{apiError ?? 'Загружаем парковки…'}</p>
+        ) : nearby.length > 0 ? (
           <ul className="sheet-list">
             {nearby.map(({ parking, distance }) => {
-              const busy = parking.occupancy.free === 0
+              const unavailable = parking.availability === 'unavailable'
+              const busy = unavailable || parking.occupancy.free === 0
               return (
                 <li key={parking.id}>
                   <button
@@ -216,7 +226,7 @@ export function MapPage() {
                       </span>
                     </div>
                     <div className={busy ? 'sheet-status is-busy' : 'sheet-status is-free'}>
-                      {busy ? 'Нет мест' : `${parking.occupancy.free} свободно`}
+                      {unavailable ? 'Нет данных' : busy ? 'Нет мест' : `${parking.occupancy.free} свободно`}
                     </div>
                   </button>
                 </li>

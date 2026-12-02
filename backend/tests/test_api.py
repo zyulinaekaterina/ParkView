@@ -1,0 +1,56 @@
+import time
+import unittest
+
+from fastapi.testclient import TestClient
+
+from backend.main import create_app
+from backend.occupancy import MAX_LIVE_AGE, OccupancyService, Snapshot
+
+
+class ApiTests(unittest.TestCase):
+    def test_real_model_on_demo_fixture(self):
+        with TestClient(create_app(OccupancyService("demo"))) as client:
+            response = client.get("/api/v1/parkings/forest-lake")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            parking = response.json()
+            self.assertEqual(parking["availability"], "demo")
+            self.assertEqual(parking["occupancy"], {"free": 11, "total": 14})
+            occupied = {
+                spot["id"] for row in parking["rows"] for spot in row if spot["status"] == "occupied"
+            }
+            self.assertEqual(occupied, {"A-8", "A-11", "B-1"})
+            self.assertFalse(parking["cameras"][0]["online"])
+            self.assertIsNotNone(parking["updatedAt"])
+            self.assertEqual(
+                client.get("/api/v1/health").json(),
+                {"status": "ok", "mode": "demo", "dataAvailable": True},
+            )
+
+    def test_no_camera_data_is_not_reported_as_occupied(self):
+        with TestClient(create_app(OccupancyService("off"))) as client:
+            response = client.get("/api/v1/parkings")
+            self.assertEqual(response.status_code, 200)
+            parkings = response.json()
+            self.assertIn("forest-lake", {parking["id"] for parking in parkings})
+            for parking in parkings:
+                self.assertEqual(parking["availability"], "unavailable")
+                self.assertIsNone(parking["updatedAt"])
+                self.assertEqual(
+                    {spot["status"] for row in parking["rows"] for spot in row},
+                    {"uncovered"},
+                )
+            self.assertEqual(client.get("/api/v1/parkings/not-a-parking").status_code, 404)
+            self.assertEqual(client.get("/api/v1/missing").status_code, 404)
+            self.assertFalse(client.get("/api/v1/health").json()["dataAvailable"])
+
+    def test_live_snapshot_expires(self):
+        service = OccupancyService("live", "unused-in-this-test")
+        service._snapshot = Snapshot({"A-1": "free"}, time.time(), time.monotonic())
+        self.assertIsNotNone(service.current())
+        service._snapshot = Snapshot({"A-1": "free"}, time.time(), time.monotonic() - MAX_LIVE_AGE - 1)
+        self.assertIsNone(service.current())
+
+
+if __name__ == "__main__":
+    unittest.main()

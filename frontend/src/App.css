@@ -182,3 +182,5 @@
     border-right-color: var(--border);
   }
 }
+
+.demo-link { display: inline-block; margin: 0.4rem 0 0.8rem; color: #155e56; font-weight: 600; }

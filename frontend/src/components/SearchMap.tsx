@@ -52,7 +52,8 @@ export function SearchMap({
         }}
       />
       {items.map(({ parking, distance }) => {
-        const busy = parking.occupancy.free === 0
+        const unavailable = parking.availability === 'unavailable'
+        const busy = unavailable || parking.occupancy.free === 0
         return (
           <CircleMarker
             key={parking.id}
@@ -61,7 +62,7 @@ export function SearchMap({
             pathOptions={{
               color: '#fff',
               weight: 3,
-              fillColor: busy ? '#e07a7a' : '#1b7a74',
+              fillColor: unavailable ? '#88949a' : busy ? '#e07a7a' : '#1b7a74',
               fillOpacity: 1,
             }}
           >
@@ -71,7 +72,7 @@ export function SearchMap({
                 <div className="pv-marker-meta">
                   <span>{formatDistance(distance)}</span>
                   <span className={`pv-marker-badge ${busy ? 'is-busy' : 'is-free'}`}>
-                    {busy ? 'Занято' : `${parking.occupancy.free} своб.`}
+                    {unavailable ? 'Нет данных' : busy ? 'Занято' : `${parking.occupancy.free} своб.`}
                   </span>
                 </div>
                 <button
