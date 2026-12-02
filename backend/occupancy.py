@@ -11,15 +11,17 @@ from threading import Event, Lock, Thread
 import cv2
 import numpy as np
 
-from ml.parkview_ml import StatusSmoother, detect_occupancy, load_model, load_zones
-from ml.parkview_ml.stream import LiveFrameReader
+from ml.parkview_ml import OccupancyResult, StatusSmoother, detect_occupancy, load_model, load_zones
+from ml.parkview_ml.stream import CAPTURE_STOP_TIMEOUT_S, CapturedFrame, LiveFrameReader
 from .schema import SpotStatus
 
 ROOT = Path(__file__).resolve().parents[1]
 ML = ROOT / "ml"
 FIXTURE = ML / "tests" / "fixtures"
 CAMERA_ID = "mn-forest-lake"
-MAX_LIVE_AGE = 20.0
+MAX_LIVE_AGE = 10.0
+LIVE_POLL_SECONDS = 5.0
+WORKER_STOP_TIMEOUT_S = CAPTURE_STOP_TIMEOUT_S + 5.0
 logger = logging.getLogger(__name__)
 
 
@@ -42,7 +44,7 @@ class OccupancyService:
         self.source = source
         self.fixture_zones = FIXTURE / "forest_lake_zones.json"
         zones_path = (
-            Path(os.environ.get("PARKVIEW_ZONES", str(ML / "zones" / "mn-forest-lake.json")))
+            Path(os.environ.get("PARKVIEW_ZONES") or ML / "zones" / "mn-forest-lake.json")
             if mode == "live" else self.fixture_zones
         )
         self.zones = load_zones(zones_path)
@@ -56,17 +58,18 @@ class OccupancyService:
 
     @classmethod
     def from_env(cls) -> OccupancyService:
-        return cls(os.environ.get("PARKVIEW_MODE", "demo"), os.environ.get("PARKVIEW_SOURCE", ""))
+        return cls(os.environ.get("PARKVIEW_MODE") or "demo", os.environ.get("PARKVIEW_SOURCE", ""))
 
-    def publish(self, result) -> None:
+    def publish(self, result: OccupancyResult, captured: CapturedFrame | None = None) -> None:
         payload = result.to_dict()
         snapshot = Snapshot(
             {spot_id: entry["status"] for spot_id, entry in payload["spots"].items()},
-            payload["timestamp"],
-            time.monotonic(),
+            captured.timestamp if captured is not None else payload["timestamp"],
+            captured.received if captured is not None else time.monotonic(),
         )
         with self._lock:
-            self._snapshot = snapshot
+            if not self._stop.is_set():
+                self._snapshot = snapshot
 
     def current(self) -> Snapshot | None:
         with self._lock:
@@ -80,6 +83,9 @@ class OccupancyService:
             self._snapshot = None
 
     def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
         if self.mode == "demo":
             detector = load_model(str(ML / "weights" / "yolo11n.onnx"), imgsz=1280)
             frame = cv2.imdecode(np.fromfile(FIXTURE / "forest_lake.jpg", dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -92,26 +98,39 @@ class OccupancyService:
 
     def stop(self) -> None:
         self._stop.set()
+        self.clear()
         if self._thread:
-            self._thread.join(timeout=7)
+            self._thread.join(timeout=WORKER_STOP_TIMEOUT_S)
+            if self._thread.is_alive():
+                logger.error("Camera processing worker did not stop within %g seconds", WORKER_STOP_TIMEOUT_S)
 
     def _run(self) -> None:
         reader = None
+        detector = None
+        smoother = StatusSmoother(min_consecutive=3)
+        last_sequence = None
         try:
-            detector = load_model(str(ML / "weights" / "yolo11n.onnx"), imgsz=1280)
-            smoother = StatusSmoother(min_consecutive=3)
-            reader = LiveFrameReader(self.source).start()
             while not self._stop.is_set():
-                frame = reader.latest(max_age_s=10)
-                if frame is None:
+                try:
+                    if reader is None:
+                        reader = LiveFrameReader(self.source).start()
+                    captured = reader.latest_frame(MAX_LIVE_AGE)
+                    if captured is None:
+                        self.clear()
+                    elif captured.sequence != last_sequence:
+                        if self.current() is None:
+                            smoother.reset()
+                        if detector is None:
+                            detector = load_model(str(ML / "weights" / "yolo11n.onnx"), imgsz=1280)
+                        result = detect_occupancy(detector, captured.image, self.zones)
+                        last_sequence = captured.sequence
+                        if time.monotonic() - captured.received <= MAX_LIVE_AGE:
+                            self.publish(smoother.update(result), captured)
+                except Exception:
                     self.clear()
-                    smoother = StatusSmoother(min_consecutive=3)
-                else:
-                    self.publish(smoother.update(detect_occupancy(detector, frame, self.zones)))
-                self._stop.wait(5)
-        except Exception:
-            self.clear()
-            logger.error("Camera worker stopped; check the configured input and model")
+                    detector = None
+                    logger.error("Camera processing failed; retrying on the next poll")
+                self._stop.wait(LIVE_POLL_SECONDS)
         finally:
             if reader is not None:
                 reader.stop()

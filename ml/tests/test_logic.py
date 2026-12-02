@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -30,7 +30,16 @@ from parkview_ml import (
     save_zones,
 )
 from parkview_ml.inference import occupancy_from_detections, spot_coverage
-from parkview_ml.stream import LiveFrameReader, grab_one_frame, iter_file_frames
+from parkview_ml.stream import (
+    OPEN_TIMEOUT_MS,
+    READ_TIMEOUT_MS,
+    CapturedFrame,
+    LiveFrameReader,
+    _open,
+    grab_one_frame,
+    iter_file_frames,
+    iter_frames,
+)
 
 EXAMPLE_ZONES = Path(__file__).resolve().parent.parent / "examples" / "zones_example.json"
 
@@ -170,22 +179,101 @@ class SmoothingTest(unittest.TestCase):
 
 
 class StreamTest(unittest.TestCase):
-    def test_reader_failure_does_not_log_source(self) -> None:
+    def test_network_capture_configures_native_timeouts(self) -> None:
+        source = "http://127.0.0.1/camera"
+        with patch("parkview_ml.stream.cv2.VideoCapture") as capture:
+            _open(source)
+        capture.assert_called_once_with(source, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, OPEN_TIMEOUT_MS,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, READ_TIMEOUT_MS,
+        ])
+
+    def test_reader_retries_after_read_failure_without_logging_source(self) -> None:
         source = "private-camera-source"
-        attempted = Event()
+        published = Event()
+        frame = np.ones((1, 1, 3), np.uint8)
+        broken, recovered, closed = Mock(), Mock(), Mock()
+        broken.isOpened.return_value = True
+        broken.read.side_effect = RuntimeError(source)
+        recovered.isOpened.return_value = True
+        closed.isOpened.return_value = False
 
-        def fail_capture(value):
-            attempted.set()
-            raise RuntimeError(value)
+        recovered_reads = iter(((True, frame),))
 
-        with patch("parkview_ml.stream._open", side_effect=fail_capture):
+        def read_recovered():
+            result = next(recovered_reads, None)
+            if result is not None:
+                return result
+            published.set()
+            return False, None
+
+        recovered.read.side_effect = read_recovered
+        captures = iter((broken, recovered))
+        with patch("parkview_ml.stream._open", side_effect=lambda _: next(captures, closed)):
             with self.assertLogs("parkview_ml.stream", level="ERROR") as messages:
-                reader = LiveFrameReader(source).start()
+                reader = LiveFrameReader(source, reconnect_delay_s=0.01).start()
                 try:
-                    self.assertTrue(attempted.wait(timeout=5))
+                    self.assertTrue(published.wait(timeout=5))
+                    latest = reader.latest_frame()
+                    self.assertIsNotNone(latest)
+                    self.assertEqual(latest.sequence, 1)
+                    self.assertEqual(reader.latest_frame().timestamp, latest.timestamp)
+                    latest.image.fill(0)
+                    np.testing.assert_array_equal(reader.latest(), frame)
+                    with patch("parkview_ml.stream.time.monotonic", return_value=latest.received + 11):
+                        self.assertIsNone(reader.latest_frame())
                 finally:
                     reader.stop()
+        broken.release.assert_called_once()
+        recovered.release.assert_called_once()
         self.assertNotIn(source, "\n".join(messages.output))
+
+    def test_blocked_capture_shutdown_is_reported_and_release_stays_with_reader(self) -> None:
+        reading = Event()
+        unblock = Event()
+        capture = Mock()
+        capture.isOpened.return_value = True
+
+        def blocked_read():
+            reading.set()
+            unblock.wait(timeout=5)
+            return False, None
+
+        capture.read.side_effect = blocked_read
+        with patch("parkview_ml.stream._open", return_value=capture):
+            reader = LiveFrameReader("private-camera-source").start()
+            try:
+                self.assertTrue(reading.wait(timeout=5))
+                with patch("parkview_ml.stream.CAPTURE_STOP_TIMEOUT_S", 0.01), self.assertLogs(
+                    "parkview_ml.stream", level="ERROR",
+                ) as messages:
+                    reader.stop()
+                self.assertIn("did not stop", messages.output[0])
+                self.assertNotIn("private-camera-source", messages.output[0])
+                capture.release.assert_not_called()
+            finally:
+                unblock.set()
+                reader.stop()
+        capture.release.assert_called_once()
+
+    def test_iteration_skips_duplicate_live_frames(self) -> None:
+        first = CapturedFrame(np.zeros((1, 1, 3), np.uint8), 1, 100.0, 10.0)
+        second = CapturedFrame(np.ones((1, 1, 3), np.uint8), 2, 101.0, 11.0)
+        reader = Mock()
+        reader.start.return_value = reader
+        reader.latest_frame.side_effect = [first, first, first, second, None]
+        with (
+            patch("parkview_ml.stream.LiveFrameReader", return_value=reader),
+            patch("parkview_ml.stream.time.sleep"),
+        ):
+            frames = iter_frames("http://127.0.0.1/camera")
+            try:
+                np.testing.assert_array_equal(next(frames), first.image)
+                np.testing.assert_array_equal(next(frames), second.image)
+                self.assertIsNone(next(frames))
+            finally:
+                frames.close()
+        reader.stop.assert_called_once()
 
     def test_file_frames_and_grab(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

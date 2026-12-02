@@ -18,19 +18,36 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass, replace
 from typing import Iterator
 
 import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
+OPEN_TIMEOUT_MS = 30_000
+READ_TIMEOUT_MS = 10_000
+CAPTURE_STOP_TIMEOUT_S = max(OPEN_TIMEOUT_MS, READ_TIMEOUT_MS) / 1000 + 1
+
+
+@dataclass(frozen=True)
+class CapturedFrame:
+    image: np.ndarray
+    sequence: int
+    timestamp: float  # Unix time of receipt, for display
+    received: float  # Monotonic time of receipt, for expiry
 
 
 def _open(source: str) -> cv2.VideoCapture:
-    src: str | int = int(source) if source.isdigit() else source
-    cap = cv2.VideoCapture(src)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    return cap
+    if source.isdigit():
+        cap = cv2.VideoCapture(int(source))
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap
+    # These options are only available when opening an FFmpeg or GStreamer capture.
+    return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, OPEN_TIMEOUT_MS,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, READ_TIMEOUT_MS,
+    ])
 
 
 class LiveFrameReader:
@@ -40,59 +57,77 @@ class LiveFrameReader:
 
         reader = LiveFrameReader("rtsp://...")
         reader.start()
-        frame = reader.latest(max_age_s=10)   # None, если свежих кадров нет
+        captured = reader.latest_frame(max_age_s=10)  # None, если свежих кадров нет
         reader.stop()
     """
 
     def __init__(self, source: str, reconnect_delay_s: float = 5.0) -> None:
         self.source = source
         self.reconnect_delay_s = reconnect_delay_s
-        self._frame: np.ndarray | None = None
-        self._frame_time = 0.0
+        self._frame: CapturedFrame | None = None
+        self._sequence = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def start(self) -> "LiveFrameReader":
-        self._thread = threading.Thread(target=self._run, name="camera-frame-reader", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._run, name="camera-frame-reader", daemon=True)
+                self._thread.start()
         return self
 
     def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=5)
+        with self._lock:
+            self._stop.set()
+            self._frame = None
+            thread = self._thread
+        if thread:
+            thread.join(timeout=CAPTURE_STOP_TIMEOUT_S)
+            if thread.is_alive():
+                logger.error("Camera frame reader did not stop within %g seconds", CAPTURE_STOP_TIMEOUT_S)
 
     def latest(self, max_age_s: float = 10.0) -> np.ndarray | None:
-        """Последний кадр или ``None``, если он старше ``max_age_s`` (камера офлайн)."""
+        """Последний кадр BGR или ``None``, если он устарел."""
+        captured = self.latest_frame(max_age_s)
+        return captured.image if captured is not None else None
+
+    def latest_frame(self, max_age_s: float = 10.0) -> CapturedFrame | None:
+        """Последний свежий кадр вместе с номером и временем получения."""
         with self._lock:
-            if self._frame is None or time.time() - self._frame_time > max_age_s:
-                return None
-            return self._frame.copy()
+            captured = self._frame
+        if captured is None or time.monotonic() - captured.received > max_age_s:
+            return None
+        return replace(captured, image=captured.image.copy())
 
     def _run(self) -> None:
-        try:
-            self._read_frames()
-        except Exception:
-            logger.error("Camera frame reader stopped; check the configured source")
+        while not self._stop.is_set():
+            try:
+                self._read_frames()
+            except Exception:
+                with self._lock:
+                    self._frame = None
+                logger.error("Camera capture failed; retrying")
+            self._stop.wait(self.reconnect_delay_s)
 
     def _read_frames(self) -> None:
-        while not self._stop.is_set():
-            cap = _open(self.source)
+        cap = _open(self.source)
+        try:
             if not cap.isOpened():
-                cap.release()
-                self._stop.wait(self.reconnect_delay_s)
-                continue
-            try:
-                while not self._stop.is_set():
-                    ok, frame = cap.read()
-                    if not ok:
-                        break
-                    with self._lock:
-                        self._frame, self._frame_time = frame, time.time()
-            finally:
-                cap.release()
-            self._stop.wait(self.reconnect_delay_s)
+                return
+            while not self._stop.is_set():
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    return
+                timestamp, received = time.time(), time.monotonic()
+                with self._lock:
+                    if self._stop.is_set():
+                        return
+                    self._sequence += 1
+                    self._frame = CapturedFrame(frame, self._sequence, timestamp, received)
+        finally:
+            cap.release()
 
 
 def iter_file_frames(path: str, interval_s: float) -> Iterator[tuple[float, np.ndarray]]:
@@ -103,6 +138,7 @@ def iter_file_frames(path: str, interval_s: float) -> Iterator[tuple[float, np.n
     """
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
+        cap.release()
         raise FileNotFoundError(f"Не удалось открыть видео: {path}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     step = max(1, round(fps * interval_s))
@@ -144,11 +180,17 @@ def iter_frames(
     reader = LiveFrameReader(source).start()
     try:
         deadline = time.monotonic() + first_frame_timeout_s
-        while reader.latest(max_age_s) is None and time.monotonic() < deadline:
+        while reader.latest_frame(max_age_s) is None and time.monotonic() < deadline:
             time.sleep(0.5)
         next_tick = time.monotonic()
+        last_sequence = None
         while True:
-            yield reader.latest(max_age_s)
+            captured = reader.latest_frame(max_age_s)
+            if captured is None:
+                yield None
+            elif captured.sequence != last_sequence:
+                last_sequence = captured.sequence
+                yield captured.image
             next_tick += interval_s
             time.sleep(max(0.0, next_tick - time.monotonic()))
     finally:
