@@ -1,5 +1,7 @@
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
 
@@ -8,8 +10,12 @@ from backend.occupancy import MAX_LIVE_AGE, OccupancyService, Snapshot
 
 
 class ApiTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.db_path = Path(directory) / "parkview.sqlite3"
+
     def test_real_model_on_demo_fixture(self):
-        with TestClient(create_app(OccupancyService("demo"))) as client:
+        with TestClient(create_app(OccupancyService("demo"), db_path=self.db_path)) as client:
             response = client.get("/api/v1/parkings/forest-lake")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.headers["cache-control"], "no-store")
@@ -28,7 +34,7 @@ class ApiTests(unittest.TestCase):
             )
 
     def test_no_camera_data_is_not_reported_as_occupied(self):
-        with TestClient(create_app(OccupancyService("off"))) as client:
+        with TestClient(create_app(OccupancyService("off"), db_path=self.db_path)) as client:
             response = client.get("/api/v1/parkings")
             self.assertEqual(response.status_code, 200)
             parkings = response.json()

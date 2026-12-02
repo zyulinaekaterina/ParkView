@@ -1,10 +1,14 @@
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from .account_api import account_router
+from .accounts import Accounts
 from .occupancy import CAMERA_ID, ROOT, OccupancyService, load_catalog
 from .schema import Parking
 
@@ -16,12 +20,14 @@ def spot_sort_key(spot_id: str) -> tuple[str, int, str]:
     return prefix or spot_id, int(suffix) if suffix.isascii() and suffix.isdigit() else 0, spot_id
 
 
-def create_app(service: OccupancyService | None = None) -> FastAPI:
+def create_app(service: OccupancyService | None = None, *, db_path: Path | None = None) -> FastAPI:
     catalog = load_catalog()
     dist = ROOT / "frontend" / "dist"
+    accounts = Accounts(db_path or Path(os.environ.get("PARKVIEW_DB", ROOT / "data" / "parkview.sqlite3")))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        await run_in_threadpool(accounts.initialize)
         app.state.occupancy = service or OccupancyService.from_env()
         try:
             await run_in_threadpool(app.state.occupancy.start)
@@ -30,6 +36,7 @@ def create_app(service: OccupancyService | None = None) -> FastAPI:
             await run_in_threadpool(app.state.occupancy.stop)
 
     app = FastAPI(title="ParkView API", version="1.0", lifespan=lifespan)
+    app.include_router(account_router(accounts, {DEMO_ID, *(entry["id"] for entry in catalog)}))
 
     def parking_list() -> list[dict]:
         occupancy = app.state.occupancy

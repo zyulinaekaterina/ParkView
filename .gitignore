@@ -35,3 +35,6 @@ coverage
 __pycache__/
 .pytest_cache/
 *.py[cod]
+
+# Local ParkView accounts database
+/data/
