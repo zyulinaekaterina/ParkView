@@ -1,14 +1,22 @@
 import hashlib
+import logging
 import secrets
 import sqlite3
 import time
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Literal
+
+from pydantic import EmailStr, TypeAdapter, ValidationError
 
 from .schema import LoginRequest, RegisterRequest, User, phone_key
 
 SESSION_TTL = 7 * 24 * 60 * 60
+SQLITE_BUSY_TIMEOUT = 5.0
+SCHEMA_VERSION = 1
+EMAIL_ADDRESS = TypeAdapter(EmailStr)
+logger = logging.getLogger(__name__)
 
 
 def password_hash(password: str, salt: bytes) -> bytes:
@@ -21,23 +29,37 @@ def token_hash(token: str | None) -> bytes | None:
     return hashlib.sha256(token.encode()).digest() if token else None
 
 
+def normalized_login_email(value: str) -> str:
+    try:
+        return EMAIL_ADDRESS.validate_python(value).lower()
+    except ValidationError:
+        # Older accounts can still sign in with the address accepted at registration.
+        return value.lower()
+
+
 class Accounts:
     def __init__(self, path: Path):
         self.path = path
 
     @contextmanager
-    def connection(self):
-        with closing(sqlite3.connect(self.path)) as db:
+    def connection(self, transaction: Literal["DEFERRED", "IMMEDIATE"] | None = None):
+        with closing(sqlite3.connect(self.path, timeout=SQLITE_BUSY_TIMEOUT)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             with db:
+                if transaction is not None:
+                    db.execute(f"BEGIN {transaction}")
                 yield db
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connection() as db:
-            db.executescript("""
-                BEGIN;
+        with self.connection("IMMEDIATE") as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == SCHEMA_VERSION:
+                return
+            if version != 0:
+                raise RuntimeError(f"Unsupported ParkView database version: {version}")
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
@@ -47,20 +69,49 @@ class Accounts:
                     city TEXT NOT NULL,
                     salt BLOB NOT NULL,
                     password_hash BLOB NOT NULL
-                );
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash BLOB PRIMARY KEY NOT NULL,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     expires_at INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+                )
+            """)
+            db.execute("ALTER TABLE sessions ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)")
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS favorites (
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     parking_id TEXT NOT NULL,
                     PRIMARY KEY (user_id, parking_id)
-                );
-                COMMIT;
+                )
             """)
+            db.execute("CREATE TABLE phone_conflicts (phone_key TEXT PRIMARY KEY NOT NULL)")
+            conflicts = self.migrate_phone_keys(db)
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if conflicts:
+            logger.warning(
+                "Phone login disabled for %d ambiguous legacy numbers; affected accounts use email",
+                conflicts,
+            )
+
+    @staticmethod
+    def migrate_phone_keys(db: sqlite3.Connection) -> int:
+        owners: dict[str, list[str]] = {}
+        for row in db.execute("SELECT id, phone FROM users WHERE phone != ''"):
+            key = phone_key(row["phone"])
+            if key is not None:
+                owners.setdefault(key, []).append(row["id"])
+        # Decide ownership before rewriting any keys. A shared key is reserved, never reassigned.
+        conflicts = [key for key, ids in owners.items() if len(ids) > 1]
+        db.execute("UPDATE users SET phone_key = NULL WHERE phone_key IS NOT NULL")
+        db.executemany(
+            "UPDATE users SET phone_key = ? WHERE id = ?",
+            ((key, ids[0]) for key, ids in owners.items() if len(ids) == 1),
+        )
+        db.executemany("INSERT INTO phone_conflicts VALUES (?)", ((key,) for key in conflicts))
+        return len(conflicts)
 
     def register(self, data: RegisterRequest, previous: str | None) -> tuple[User, str] | None:
         user = User(
@@ -69,13 +120,16 @@ class Accounts:
         )
         salt = secrets.token_bytes(16)
         digest = password_hash(data.password.get_secret_value(), salt)
-        with self.connection() as db:
+        key = phone_key(user.phone)
+        with self.connection("IMMEDIATE") as db:
+            if db.execute("SELECT 1 FROM phone_conflicts WHERE phone_key = ?", (key,)).fetchone():
+                return None
             result = db.execute(
                 """
                 INSERT INTO users (id, name, email, phone, phone_key, city, salt, password_hash)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """,
-                (user.id, user.name, user.email, user.phone, phone_key(user.phone), user.city, salt, digest),
+                (user.id, user.name, user.email, user.phone, key, user.city, salt, digest),
             )
             if not result.rowcount:
                 return None
@@ -83,10 +137,15 @@ class Accounts:
         return user, token
 
     def login(self, data: LoginRequest, previous: str | None) -> tuple[User, str] | None:
+        exact_email = data.login.lower()
+        email = normalized_login_email(data.login) if "@" in data.login else exact_email
         with self.connection() as db:
             row = db.execute(
-                "SELECT * FROM users WHERE email = ? OR phone_key = ?",
-                (data.login.lower(), phone_key(data.login)),
+                """
+                SELECT * FROM users WHERE email IN (?, ?) OR phone_key = ?
+                ORDER BY email = ? DESC LIMIT 1
+                """,
+                (exact_email, email, phone_key(data.login), exact_email),
             ).fetchone()
         salt = row["salt"] if row else bytes(16)
         expected = row["password_hash"] if row else bytes(64)
@@ -94,7 +153,7 @@ class Accounts:
         if not secrets.compare_digest(digest, expected) or row is None:
             return None
         user = User.model_validate(dict(row))
-        with self.connection() as db:
+        with self.connection("IMMEDIATE") as db:
             token = self.create_session(db, user.id, previous)
         return user, token
 
