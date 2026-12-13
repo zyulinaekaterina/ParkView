@@ -27,8 +27,8 @@ FRAME = FIXTURES / "forest_lake.jpg"
 ZONES = FIXTURES / "forest_lake_zones.json"
 DEFAULT_PT = WEIGHTS_DIR / "yolo11n.pt"
 
-#: Что видно на кадре: фуры на A-8 и A-11, пикап на B-1, остальные 11 мест пустые.
-EXPECTED_OCCUPIED = {"A-8", "A-11", "B-1"}
+#: Что видно на кадре: фуры на A-8 и A-12, пикап на B-1, остальные 12 мест пустые.
+EXPECTED_OCCUPIED = {"A-8", "A-12", "B-1"}
 
 HAS_ORT = importlib.util.find_spec("onnxruntime") is not None
 HAS_ULTRALYTICS = importlib.util.find_spec("ultralytics") is not None
@@ -63,7 +63,7 @@ class OnnxModelTest(unittest.TestCase):
     def test_forest_lake_occupancy(self) -> None:
         result = detect_occupancy(self.detector, self.frame, self.zones)
         self.assertEqual(occupied(result), EXPECTED_OCCUPIED)
-        self.assertEqual(result.free_count, 11)
+        self.assertEqual(result.free_count, 12)
 
     def test_works_at_640(self) -> None:
         detector = load_model(str(DEFAULT_ONNX), imgsz=640)

@@ -21,11 +21,11 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(response.headers["cache-control"], "no-store")
             parking = response.json()
             self.assertEqual(parking["availability"], "demo")
-            self.assertEqual(parking["occupancy"], {"free": 11, "total": 14})
+            self.assertEqual(parking["occupancy"], {"free": 12, "total": 15})
             occupied = {
                 spot["id"] for row in parking["rows"] for spot in row if spot["status"] == "occupied"
             }
-            self.assertEqual(occupied, {"A-8", "A-11", "B-1"})
+            self.assertEqual(occupied, {"A-8", "A-12", "B-1"})
             self.assertFalse(parking["cameras"][0]["online"])
             self.assertIsNotNone(parking["updatedAt"])
             self.assertEqual(

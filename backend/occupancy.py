@@ -86,7 +86,7 @@ class OccupancyService:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
-        if self.mode == "demo":
+        if self.mode == "demo" and self.current() is None:
             detector = load_model(str(ML / "weights" / "yolo11n.onnx"), imgsz=1280)
             frame = cv2.imdecode(np.fromfile(FIXTURE / "forest_lake.jpg", dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is None:

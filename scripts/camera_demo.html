@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ParkView · Проверка разметки</title>
+<style>
+*{box-sizing:border-box}body{max-width:1080px;margin:auto;padding:20px;background:#101b23;color:#eef6fa;font:16px/1.5 system-ui}
+header,nav,footer,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}
+h1{font-size:22px;margin:0}small{color:#b4cad7}a{color:#7ce6ce}button{background:#203441;color:inherit;font:inherit;border:0;border-radius:8px;cursor:pointer;padding:8px 14px}
+button[aria-pressed=true]{color:#10202a;background:#85e7d0}nav,footer{margin:16px 0}
+main{display:grid;grid-template-columns: minmax(0,1fr) 260px;gap:20px}svg{width:100%;display:block;border-radius:10px}
+.boxes{stroke:#ffd966;stroke-width:.12em;fill:none}text{font:bold 1em sans-serif;fill:white;stroke:#0b1521;stroke-width:.25em;paint-order:stroke;text-anchor:middle;dominant-baseline:middle}
+.free{color:#53e2bb}.occupied{color:#ff8585}.line{padding:9px 0;border-bottom:1px solid #304652;justify-content:space-between}
+@media(max-width:740px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>ParkView · Проверка разметки</h1><small>Сохранённые кадры · не прямой эфир</small></header>
+<nav></nav>
+<main><section><svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Снимок камеры и полигоны"></svg>
+<footer><label><input id="zones" type="checkbox" checked> Полигоны</label><label><input id="boxes" type="checkbox"> Рамки YOLO</label><small id="meta"></small></footer></section>
+<aside><strong id="total"></strong><div id="rows"></div><p><small>Процент — перекрытие зоны нижней половиной рамки машины, не уверенность YOLO. Порог занятия — 30%.</small></p>
+<p id="note"></p><a id="scheme" target="_blank" rel="noopener">Схема ParkView ↗</a><p><a id="source" target="_blank" rel="noopener">Текущий JPEG оператора ↗</a></p></aside></main>
+<script>
+const cameras = /*CAMERAS*/;
+const el = id => document.getElementById(id);
+const nav = document.querySelector('nav');
+const svg = document.querySelector('svg');
+function show(c) {
+  for(const button of nav.children) button.setAttribute('aria-pressed',button.textContent===c.name);
+  const [w,h] = c.frame_size;
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  svg.innerHTML = `<image width="${w}" height="${h}" href="data:image/jpeg;base64,${c.jpeg}"/>`;
+  svg.style.fontSize = `${w/65}px`;
+  el('rows').replaceChildren();
+  let busy = 0;
+  if(el('boxes').checked) for(const [x,y,r,b] of c.boxes) {
+    svg.insertAdjacentHTML('beforeend',`<rect class="boxes" x="${x}" y="${y}" width="${r-x}" height="${b-y}"/>`);
+  }
+  for(const {spot_id:id,polygon:p} of c.spots) {
+    const {status,score} = c.scores[id];
+    const taken = status==='occupied';
+    busy += Number(taken);
+    const line = document.createElement('div');
+    line.className='line '+status;
+    for(const value of [id,taken?'Занято':'Свободно',Math.round(score*100)+'%']) {
+      const span=document.createElement('span');span.textContent=value;line.append(span);
+    }
+    el('rows').append(line);
+    if(!el('zones').checked) continue;
+    const center = i => p.reduce((sum,point)=>sum+point[i],0)/p.length;
+    svg.insertAdjacentHTML('beforeend',`<polygon class="${status}" points="${p.join(' ')}" fill="currentColor" fill-opacity=".32" stroke="currentColor" stroke-width=".12em"/><text x="${center(0)}" y="${center(1)}"></text>`);
+    svg.lastElementChild.textContent=id;
+  }
+  el('total').textContent=`Занято ${busy} из ${c.spots.length} зон`;
+  el('meta').textContent=`${c.source} · ${w}×${h} · ${c.saved ? 'сохранено '+new Date(c.saved*1000).toLocaleString('ru') : 'кадр из репозитория'}`;
+  el('scheme').href=`http://127.0.0.1:PORT_NUMBER/scheme/${c.parking_id}`;
+  el('source').hidden = !c.url;
+  if(c.url) el('source').href=c.url;
+  else el('source').removeAttribute('href');
+  el('note').textContent=!c.url?'Сохранённый кадр Forest Lake. Обновление JPEG его не меняет.':c.camera_id==='ny-brooklyn'?'Условные отрезки у бордюра, не официальные места.':'Только часть ближнего ряда.';
+  el('zones').onchange=el('boxes').onchange=()=>show(c);
+}
+for(const c of cameras){const button=document.createElement('button');button.textContent=c.name;button.onclick=()=>show(c);nav.append(button)}
+show(cameras[0]);
+</script>
+</html>

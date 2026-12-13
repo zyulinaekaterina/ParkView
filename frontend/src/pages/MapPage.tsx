@@ -201,9 +201,11 @@ export function MapPage() {
           Парковки в радиусе {SEARCH_RADIUS_M} м
           <span> · {nearby.length}</span>
         </div>
-        {parkings.some((parking) => parking.id === 'forest-lake') && (
-          <Link className="demo-link" to="/scheme/forest-lake">Открыть Forest Lake</Link>
-        )}
+        {parkings.filter((parking) => parking.id === 'forest-lake' || parking.availability === 'demo').map((parking) => (
+          <Link className="demo-link" key={parking.id} to={`/scheme/${parking.id}`}>
+            Открыть {parking.shortName}
+          </Link>
+        ))}
         {apiError || loading ? (
           <p className="map-empty" role="status">{apiError ?? 'Загружаем парковки…'}</p>
         ) : nearby.length > 0 ? (

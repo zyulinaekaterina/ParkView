@@ -23,6 +23,7 @@ export function SchemePage() {
   if (error || loading) return <p className="empty-state" role="status">{error ?? 'Загружаем схему…'}</p>
   if (!parking) return <Navigate to="/" replace />
 
+  const isExample = parking.id === 'forest-lake' || parking.availability === 'demo'
   const current = parking
   const ratio = current.occupancy.total ? current.occupancy.free / current.occupancy.total : 0
   const favorite = ids?.includes(current.id) ?? false
@@ -39,7 +40,7 @@ export function SchemePage() {
           <nav className="crumbs">
             <Link to="/">Главная</Link>
             <span>›</span>
-            <span>{parking.id === 'forest-lake' ? parking.name : '(' + user?.city + ') ' + parking.name}</span>
+            <span>{isExample ? parking.name : '(' + user?.city + ') ' + parking.name}</span>
             <span>›</span>
             <strong>{parking.level}</strong>
           </nav>
@@ -59,7 +60,7 @@ export function SchemePage() {
           </div>
         </div>
         <div className="scheme-header-right">
-          {parking.id !== 'forest-lake' && <button type="button" className="route-btn" onClick={openRoute}>
+          {!isExample && <button type="button" className="route-btn" onClick={openRoute}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M5 19V7.8L12 4l7 3.8V19"

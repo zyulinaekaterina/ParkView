@@ -141,11 +141,11 @@ for frame in iter_frames(camera.stream_url, interval_s=5):   # None, если к
 {
   "camera_id": "mn-forest-lake",
   "timestamp": 1764072000.0,
-  "free": 11,
-  "covered": 14,
-  "total": 14,
+  "free": 12,
+  "covered": 15,
+  "total": 15,
   "spots": {
-    "A-8": {"status": "occupied", "score": 0.74},
+    "A-8": {"status": "occupied", "score": 0.69},
     "A-7": {"status": "free", "score": 0.0},
     "...": {}
   }
@@ -258,7 +258,7 @@ python -m unittest discover -s tests -v
 
 - `tests/test_logic.py` — разметка, подсчёт мест, сглаживание, чтение видео; нейросеть не нужна.
 - `tests/test_model.py` — настоящая модель на кадре Forest Lake (`tests/fixtures/`): ожидается, что заняты
-  ровно A-8, A-11 и B-1. Сравнение ONNX с PyTorch запускается, только если установлен ultralytics и есть `weights/yolo11n.pt`.
+  ровно A-8, A-12 и B-1. Сравнение ONNX с PyTorch запускается, только если установлен ultralytics и есть `weights/yolo11n.pt`.
 
 ## Замена модели
 

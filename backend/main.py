@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .account_api import account_router
 from .accounts import Accounts
-from .occupancy import CAMERA_ID, ROOT, OccupancyService, load_catalog
+from .occupancy import CAMERA_ID, ROOT, OccupancyService, Snapshot, load_catalog
 from .schema import AccountError, Health, Parking
 
 DEMO_ID = "forest-lake"
@@ -20,8 +20,15 @@ def spot_sort_key(spot_id: str) -> tuple[str, int, str]:
     return prefix or spot_id, int(suffix) if suffix.isascii() and suffix.isdigit() else 0, spot_id
 
 
-def create_app(service: OccupancyService | None = None, *, db_path: Path | None = None) -> FastAPI:
+def create_app(
+    service: OccupancyService | None = None, *, db_path: Path | None = None,
+    demo_areas: list[tuple[dict, Snapshot]] | None = None,
+) -> FastAPI:
     catalog = load_catalog()
+    demo_readings = {}
+    for area, reading in demo_areas or []:
+        catalog.append(area)
+        demo_readings[area["id"]] = reading
     dist = ROOT / "frontend" / "dist"
     accounts = Accounts(db_path or Path(os.environ.get("PARKVIEW_DB", ROOT / "data" / "parkview.sqlite3")))
 
@@ -66,7 +73,8 @@ def create_app(service: OccupancyService | None = None, *, db_path: Path | None 
         }
         result = []
         for entry in [*catalog, area]:
-            reading = snapshot if entry["id"] == DEMO_ID else None
+            reading = snapshot if entry["id"] == DEMO_ID else demo_readings.get(entry["id"])
+            mode = "demo" if entry["id"] in demo_readings else occupancy.mode
             statuses = reading.statuses if reading is not None else {}
             spots = [
                 [{**spot, "status": statuses.get(spot["id"], "uncovered")} for spot in row]
@@ -80,10 +88,10 @@ def create_app(service: OccupancyService | None = None, *, db_path: Path | None 
                     "total": sum(map(len, spots)),
                 },
                 "cameras": [
-                    {**camera, "online": reading is not None and occupancy.mode == "live"}
+                    {**camera, "online": reading is not None and mode == "live"}
                     for camera in entry["cameras"]
                 ],
-                "availability": occupancy.mode if reading is not None else "unavailable",
+                "availability": mode if reading is not None else "unavailable",
                 "updatedAt": reading.timestamp if reading is not None else None,
             })
         return result
